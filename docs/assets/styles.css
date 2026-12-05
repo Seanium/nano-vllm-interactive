@@ -1264,3 +1264,71 @@ html, body {
     grid-template-columns: minmax(0, 1fr) !important;
   }
 }
+
+
+/* ===== Responsive Image & Viewport Fit ===== */
+.book-figure {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.prose img,
+.book-figure img {
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  max-height: min(68vh, 620px);
+  max-height: min(68dvh, 620px);
+  object-fit: contain;
+  display: block;
+  margin: 0 auto;
+  border-radius: 6px;
+}
+
+.book-figure.img-small img {
+  max-width: min(460px, 100%);
+  width: auto;
+}
+
+.book-figure.img-medium img {
+  max-width: min(620px, 100%);
+  width: auto;
+}
+
+.prose svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.lightbox {
+  padding: 1rem;
+  box-sizing: border-box;
+}
+
+.lightbox img {
+  max-width: 94vw;
+  max-height: 90vh;
+  max-height: 90dvh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+@media (max-width: 640px) {
+  .book-figure {
+    padding: 0.55rem;
+    margin: 1.15rem 0;
+  }
+  .prose img,
+  .book-figure img {
+    max-height: min(58vh, 460px);
+    max-height: min(58dvh, 460px);
+  }
+  .lightbox {
+    padding: 0.6rem;
+  }
+  .lightbox img {
+    max-width: 96vw;
+    max-height: 88dvh;
+  }
+}
