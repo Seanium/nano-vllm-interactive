@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>性能基准剖析与 Nano-vLLM 工程扩展实战蓝图 | Nano-vLLM 交互精学指南</title>
+  <meta name="description" content="bench.py 吞吐拆解及扩展 Chunked Prefill / Top-p / FP8 量化的代码级路线" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('nanovllm-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">Nano-vLLM → vLLM V1</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
+<a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
+<div class="sidebar-group-title">显存与调度核心</div>
+<a class="nav-link" href="../block-manager-prefix-cache/"><span class="nav-part">P2</span><span>BlockManager 与前缀缓存</span></a>
+<a class="nav-link" href="../scheduler-batching/"><span class="nav-part">P3</span><span>Continuous Batching 调度</span></a>
+<div class="sidebar-group-title">执行器与算子内核</div>
+<a class="nav-link" href="../model-runner-ipc/"><span class="nav-part">P4</span><span>ModelRunner 与共享内存 IPC</span></a>
+<a class="nav-link" href="../attention-triton-kv/"><span class="nav-part">P5</span><span>Attention 与 Triton KV</span></a>
+<a class="nav-link" href="../cuda-graph-capture/"><span class="nav-part">P6</span><span>CUDA Graph 捕获与回放</span></a>
+<div class="sidebar-group-title">模型层与生产演进</div>
+<a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
+<a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
+<a class="nav-link active" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 9</span>
+            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
+          </div>
+          <h1>性能基准剖析与 Nano-vLLM 工程扩展实战蓝图</h1>
+          <p class="chapter-subtitle">bench.py 吞吐拆解及扩展 Chunked Prefill / Top-p / FP8 量化的代码级路线</p>
+        </header>
+        <div class="chapter-body"><div class="guide-hero-grid">
+<div class="guide-card"><div class="guide-card-title">Part A · 吞吐基准与 Roofline 剖析</div>
+    逐行拆解 `bench.py` 测试设计，从硬件带宽视角推导 <strong>Qwen3-0.6B @ RTX 4070 (8GB)</strong> 的理论吞吐上限与有效 HBM 利用率，解释为何 Nano-vLLM 在小模型离线场景以 <strong>1,434.13 tok/s</strong> 反超 vLLM（1,361.84 tok/s），以及该优势在生产负载下为何反转。</div>
+<div class="guide-card"><div class="guide-card-title">Part B · 五大源码级工程扩展蓝图</div>
+    直接锚定 `nano-vllm` 具体文件与函数，给出可直接落地的代码级改造方案：<strong>Top-k/Top-p 采样</strong>、<strong>全统一混合批 Chunked Prefill</strong>、<strong>$O(1)$ 侵入式链表 `BlockManager` + 命中率指标</strong>、<strong>FP8 W8A8 / W4A16 量化</strong>、<strong>FastAPI SSE 流式服务</strong>。</div>
+<div class="guide-card"><div class="guide-card-title">Capstone · 全栈排障与架构思考题</div>
+    4 道横跨 `BlockManager`、`Scheduler`、共享内存 IPC、CUDA Graph 与 Roofline 性能建模的综合工程实战题，检验从底层内核到系统调度的全链路掌控力。</div>
+</div>
+<hr>
+<h2 id="part-a解剖-benchpy-与-roofline-硬件性能建模">Part A：解剖 <code>bench.py</code> 与 Roofline 硬件性能建模</h2>
+<h3 id="step-1-逐行精读-benchpy基准到底测了什么"><span class="step-badge">Step 1</span> 逐行精读 <code>bench.py</code>：基准到底测了什么？</h3>
+<p>在评价任何推理引擎的吞吐数字之前，必须先审查基准脚本对<strong>输入分布、停止条件、计时边界与统计口径</strong>的定义。<code>upstream/bench.py</code> 全文仅 32 行，每一行都直接决定了测试结果：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># upstream/bench.py</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">main</span>():
+    seed(<span class="hljs-number">0</span>)
+    num_seqs = <span class="hljs-number">256</span>
+    max_input_len = <span class="hljs-number">1024</span>
+    max_ouput_len = <span class="hljs-number">1024</span>
+
+    path = os.path.expanduser(<span class="hljs-string">&quot;~/huggingface/Qwen3-0.6B/&quot;</span>)
+    llm = LLM(path, enforce_eager=<span class="hljs-literal">False</span>, max_model_len=<span class="hljs-number">4096</span>)
+
+    prompt_token_ids = [[randint(<span class="hljs-number">0</span>, <span class="hljs-number">10000</span>) <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(randint(<span class="hljs-number">100</span>, max_input_len))] <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_seqs)]
+    sampling_params = [SamplingParams(temperature=<span class="hljs-number">0.6</span>, ignore_eos=<span class="hljs-literal">True</span>, max_tokens=randint(<span class="hljs-number">100</span>, max_ouput_len)) <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_seqs)]
+    <span class="hljs-comment"># uncomment the following line for vllm</span>
+    <span class="hljs-comment"># prompt_token_ids = [dict(prompt_token_ids=p) for p in prompt_token_ids]</span>
+
+    llm.generate([<span class="hljs-string">&quot;Benchmark: &quot;</span>], SamplingParams())
+    t = time.time()
+    llm.generate(prompt_token_ids, sampling_params, use_tqdm=<span class="hljs-literal">False</span>)
+    t = (time.time() - t)
+    total_tokens = <span class="hljs-built_in">sum</span>(sp.max_tokens <span class="hljs-keyword">for</span> sp <span class="hljs-keyword">in</span> sampling_params)
+    throughput = total_tokens / t
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Total: <span class="hljs-subst">{total_tokens}</span>tok, Time: <span class="hljs-subst">{t:<span class="hljs-number">.2</span>f}</span>s, Throughput: <span class="hljs-subst">{throughput:<span class="hljs-number">.2</span>f}</span>tok/s&quot;</span>)
+</code></pre>
+<p>从系统评测视角拆解这 5 个关键细节：</p>
+<ol>
+<li><strong>确定性随机负载与零前缀缓存命中</strong>：<code>seed(0)</code> 固定了 256 条请求的长度与内容；输入长度服从离散均匀分布 $L_{\text{in}} \sim \mathcal{U}[100, 1024]$（均值 $\bar{L}_{\text{in}} = 562$，总输入约 $14.39\times 10^4$ tokens），输出长度 $L_{\text{out}} \sim \mathcal{U}[100, 1024]$（实测总输出为 <code>README.md</code> 记录的 <strong>133,966 tokens</strong>，均值 $\bar{L}_{\text{out}} \approx 523.3$）。因为所有 token ID 在 <code>[0, 10000]</code> 独立均匀采样，任意两条序列在前 256 个 token 完全一致的概率为 $10001^{-256} \approx 0$，即 <strong>Prefix Cache 命中率严格为 0%</strong>。</li>
+<li><strong><code>ignore_eos=True</code> 的公平性意义</strong>：随机乱码 token 喂给模型极易提前采样出 <code>&lt;|im_end|&gt;</code>/<code>eos_token_id</code>，导致不同引擎因浮点舍入或 RNG 差异提前结束、生成量不等。<code>ignore_eos=True</code> 强制每条请求精确生成 <code>sp.max_tokens</code> 个 token，使 vLLM 与 Nano-vLLM 的总计算量严格对齐（同为 133,966 tokens）。</li>
+<li><strong>计时前的 Warmup (<code>line 22</code>)</strong>：<code>llm.generate([&quot;Benchmark: &quot;], SamplingParams())</code> 在 <code>t = time.time()</code> 之前触发了一次完整的 Prefill + Decode 周期。这排除了首次调用的冷启动开销：PyTorch Inductor 对 <code>@torch.compile</code> 算子（<code>Sampler.forward</code>、<code>RMSNorm</code>、<code>SiluAndMul</code>、<code>RotaryEmbedding</code>）的 JIT 编译、Triton 对 <code>store_kvcache_kernel</code> 的编译以及 cuBLAS 算法选择缓存。注意 <code>enforce_eager=False</code> 确保 Decode 阶段走 CUDA Graph 回放（已在 <code>ModelRunner.__init__</code> 的 <code>capture_cudagraph()</code> 完成录制）。</li>
+<li><strong>统计口径是端到端输出吞吐（Output Throughput）</strong>：<code>total_tokens = sum(sp.max_tokens)</code> 只统计 <strong>生成 token 数</strong>，而分母 <code>t</code> 包含<strong>全部 256 条请求的 Prefill + Decode + 可能的 Preemption 重算</strong>总耗时。此外，由于 <code>prompt_token_ids</code> 直接传入 <code>list[list[int]]</code>，跳过了 HuggingFace Tokenizer 编码；但 <code>LLMEngine.generate()</code> 末尾 <code>line 89</code> 的 <code>self.tokenizer.decode(token_ids)</code> 仍被计入耗时 <code>t</code>。</li>
+<li><strong>与 <code>example.py</code> 的配置差异</strong>：对照 <code>upstream/example.py</code>（<code>enforce_eager=True</code>、传入字符串走 <code>apply_chat_template</code>、2 条短请求），<code>bench.py</code> 打开了 CUDA Graph 并一次性注入 256 条并发序列，旨在压满 8 GB 显存的 KV Cache 池并测量稳态 Continuous Batching 吞吐。</li>
+</ol>
+<hr>
+<h3 id="step-2-为什么-nano-vllm-能以-1434-toks-击败-vllm-的-1361-toks"><span class="step-badge">Step 2</span> 为什么 Nano-vLLM 能以 1,434 tok/s 击败 vLLM 的 1,361 tok/s？</h3>
+<p><code>upstream/README.md</code> 给出了在 <strong>RTX 4070 Laptop (8GB) + Qwen3-0.6B</strong> 上的实测结果：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>推理引擎</th>
+<th style="text-align:right">生成总 Token 数</th>
+<th style="text-align:right">总耗时 (s)</th>
+<th style="text-align:right">输出吞吐 (tokens/s)</th>
+<th style="text-align:right">相对差异</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>vLLM</strong></td>
+<td style="text-align:right">133,966</td>
+<td style="text-align:right">98.37</td>
+<td style="text-align:right">1,361.84</td>
+<td style="text-align:right">baseline</td>
+</tr>
+<tr>
+<td><strong>Nano-vLLM</strong></td>
+<td style="text-align:right">133,966</td>
+<td style="text-align:right">93.41</td>
+<td style="text-align:right">1,434.13</td>
+<td style="text-align:right"><strong>+5.31%</strong></td>
+</tr>
+</tbody>
+</table></div>
+<div class="intuition-box"><div class="box-label">核心洞察：小模型 Decode 阶段是「CPU 调度延迟 + HBM 带宽」的双重竞赛</div>
+  对于 0.6B 参数的小模型，单次 Decode GPU 前向耗时只有十几毫秒甚至几毫秒。此时，每步在 CPU 控制面节省哪怕 <strong>0.3–0.8 ms</strong> 的 Python/IPC 开销，累积到数千个 Decode step 上就能直接转化为 <strong>5%–10%</strong> 的端到端吞吐优势。</div>
+<div class="compare-grid">
+<div class="compare-card"><h4>Nano-vLLM 在 <code>bench.py</code> 领先的 4 个原因</h4>
+    1. <strong>极简同步调度控制面</strong>：`Scheduler.schedule()` + `postprocess()` 仅 92 行纯 Python，无多模态预算检查、无结构化输出 FSM、无优先级队列与统计埋点，单步调度耗时处于数十微秒级。<br>
+    2. <strong>零 IPC / 零序列化开销（TP=1）</strong>：`bench.py` 单卡运行（`world_size=1`），`ModelRunner.call()` 直接本地函数调用，完全不存在 vLLM V1 跨进程 `EngineCoreClient` ↔ `EngineCore` 的 ZMQ Socket 收发与 Msgpack/Pickle 序列化延迟。<br>
+    3. <strong>激进的 Full CUDA Graph 回放</strong>：`capture_cudagraph()` 为 `bs ∈ [1, 2, 4, 8, 16, 32, ..., 512]` 录制了涵盖全部 28 层 DecoderLayer + Attention 的<strong>整图 CUDA Graph</strong>（单次 `graph.replay()` 发射全模型），而 vLLM 为兼容混合批/动态控制流往往默认采用分段 Piecewise CUDA Graph，增加内核发射次数。<br>
+    4. <strong>大块 KV（`block_size=256`）降低页表元数据开销</strong>：单条 1024-token 序列仅需 4 个 block，比 `block_size=16`（64 个 block）在 `prepare_block_tables` 和 `flash_attn` 页表寻址上减少 $16\times$ 的元数据搬运。</div>
+<div class="compare-card"><h4>为什么该优势会在生产负载下彻底反转？</h4>
+    1. <strong>超长混合提示与 SLA（TTFT / ITL）</strong>：Nano-vLLM 严格分离 Prefill 与 Decode 批次，新长 Prompt 到来会阻塞所有在线 Decode 请求造成数百毫秒 ITL 毛刺；vLLM V1 的 Unified Chunked Prefill 将长 Prefill 切块与 Decode 混跑。<br>
+    2. <strong>高并发 + 高前缀复用</strong>：当单机管理数万个 KV Block 且前缀缓存频繁命中时，Nano-vLLM 的 `free_block_ids.remove(block_id)` 退化为 $O(N)$ 线性扫描，CPU 调度耗时反超 GPU 计算。<br>
+    3. <strong>大规模模型、MoE 与量化内核</strong>：在 70B Dense 或 DeepSeek MoE 上，单步计算耗时达数十至上百毫秒，CPU 几百微秒开销可忽略；真正决定吞吐的是 FP8/W4A16 量化算子、FlashAttention-3/FlashInfer、EP/DP 并行与 Async Scheduler 流水线掩盖。<br>
+    4. <strong>多租户在线服务</strong>：缺乏异步 HTTP/ZMQ 解耦进程意味着 Tokenizer/JSON 编码会与 GPU 调度争抢 Python GIL。</div>
+</div>
+<hr>
+<h3 id="step-3-roofline-理论推导qwen3-06b-rtx-4070-的带宽极限"><span class="step-badge">Step 3</span> Roofline 理论推导：Qwen3-0.6B @ RTX 4070 的带宽极限</h3>
+<p>我们用精确的 <strong>Memory-Bound Roofline 模型</strong> 验算 Nano-vLLM 的 <code>1,434.13 tok/s</code> 究竟压榨出了 RTX 4070 多少硬件极限。</p>
+<div class="formula-card"><div class="box-label">Step 3.1 · 显存占用与 KV Cache 并发上限</div>
+  Qwen3-0.6B 核心架构参数（BF16，每参数 2 字节）：$N \approx 0.596\text{B}$，$L=28$ 层，$H_q=16$，$H_{\text{kv}}=8$，$d_{\text{head}}=128$。
+  <ul>
+    <li><strong>模型权重显存</strong>：$V_W = 0.596 \times 10^9 \times 2\,\text{B} \approx 1.19\,\text{GB} \approx 1.2\,\text{GB}$。</li>
+    <li><strong>单 Token KV Cache 字节数</strong>（K 和 V 各一份，跨 28 层）：</li>
+  </ul>
+<p>\[
+S_{\text{KV,tok}} = 2 \times L \times H_{\text{kv}} \times d_{\text{head}} \times \text{sizeof}(\text{BF16}) = 2 \times 28 \times 8 \times 128 \times 2 = 114{,}688\,\text{B} = 112\,\text{KiB/tok}
+\]</p>
+  <ul>
+    <li><strong>单 Block 字节数</strong>（<code>kvcache_block_size = 256</code>）：$S_{\text{block}} = 256 \times 112\,\text{KiB} = 28\,\text{MiB/block}$。</li>
+    <li><strong>可用 KV 显存池</strong>（RTX 4070 8 GB，<code>gpu_memory_utilization = 0.9</code> → 总预算 $7.2\,\text{GB}$，扣除 $1.2\,\text{GB}$ 权重与 $\sim 0.8\,\text{GB}$ 激活峰值/CUDA Graph 内存池/上下文）：剩余约 $5.2\,\text{GB}$，对应约 $185\text{–}190$ 个物理 Block（最多容纳约 $4.8\times 10^4$ tokens）。</li>
+    <li><strong>稳态并发 Batch Size $B$</strong>：在 Decode 中段，单序列平均上下文长度为 $\bar{L}_{\text{ctx}} \approx \bar{L}_{\text{in}} + \frac{1}{2}\bar{L}_{\text{out}} = 562 + 262 = 824\,\text{tokens}$。考虑 <code>block_size=256</code> 的末尾内部碎片（平均每序列浪费 $128$ tokens，有效占用约 $952$ tokens/seq）：</li>
+  </ul>
+<p>\[
+B_{\text{steady}} \approx \frac{48{,}000}{952} \approx 48\text{–}50\ \text{条并发序列}
+\]</p>
+</div>
+<div class="formula-card"><div class="box-label">Step 3.2 · Decode 单步 HBM 访存量与理论吞吐上界</div>
+  在 Decode 阶段，每个 step 生成 $B$ 个新 token，必须从 GDDR6 显存读取<strong>全部模型权重一次</strong>以及<strong>批次内所有序列的全部历史 KV Cache</strong>：
+<p>\[
+V_{\text{step}}(B) = V_W + B \cdot \bar{L}_{\text{ctx}} \cdot S_{\text{KV,tok}}
+\]</p>
+<p>代入 $B = 48$、$\bar{L}_{\text{ctx}} = 824$：</p>
+<p>\[
+V_{\text{step}}(48) = 1.20\,\text{GB} + 48 \times 824 \times 114{,}688\,\text{B} = 1.20\,\text{GB} + 4.54\,\text{GB} = 5.74\,\text{GB/step}
+\]</p>
+<p>以 RTX 4070 8GB GDDR6 标称峰值带宽 $\text{BW}_{\text{peak}} = 288\,\text{GB/s}$（注：128-bit 总线 @ 18 Gbps 为 $288\,\text{GB/s}$；部分 Laptop 16 Gbps 型号为 $256\,\text{GB/s}$）计算单步理论最短耗时与 Decode Roofline 上界：</p>
+<p>\[
+t_{\text{step}}^{\min}(48) = \frac{5.74\,\text{GB}}{288\,\text{GB/s}} \approx 19.93\,\text{ms}, \qquad \text{TP}_{\text{roofline}}(48) = \frac{48}{0.01993\,\text{s}} \approx 2{,}408\,\text{tok/s}
+\]</p>
+<p>即使将批次无限放大（$B \to \infty$，权重读取被完全摊薄），Decode 吞吐仍被<strong>纯 KV Cache 读取带宽</strong>硬锁死在渐近上限：</p>
+<p>\[
+\text{TP}_{\text{KV-ceiling}} = \frac{\text{BW}_{\text{peak}}}{\bar{L}_{\text{ctx}} \cdot S_{\text{KV,tok}}} = \frac{288 \times 10^9\,\text{B/s}}{824 \times 114{,}688\,\text{B}} \approx 3{,}048\,\text{tok/s}
+\]</p>
+</div>
+<p>现在反推 Nano-vLLM 实测的 <strong>有效硬件带宽利用率</strong>：</p>
+<ul>
+<li><strong>扣除 Prefill 耗时</strong>：256 条请求的 $\sim 14.39\times 10^4$ 输入 tokens 在 Compute-Bound Prefill 阶段约消耗 $4.5\text{–}5.5\,\text{s}$，故纯 Decode 耗时约 $t_{\text{decode}} \approx 93.41 - 5.0 = 88.4\,\text{s}$，对应纯 Decode 有效吞吐 $\text{TP}_{\text{decode}} \approx \frac{133{,}966}{88.4} \approx 1{,}515\,\text{tok/s}$。</li>
+<li><strong>有效显存带宽</strong>：在 $B \approx 48$ 下，平均每生成 1 个 token 的显存读写量为 $\frac{5.74}{48} \approx 0.120\,\text{GB/tok}$（计入激活中间态、KV 写入与 LM Head 输出约 $+5\%$，合计 $\sim 0.126\,\text{GB/tok}$），则实际持续有效带宽为：</li>
+</ul>
+<p>\[
+\text{BW}_{\text{eff}} \approx 1{,}515\,\text{tok/s} \times 0.126\,\text{GB/tok} \approx 191\,\text{GB/s}
+\]</p>
+<ul>
+<li><strong>带宽利用率</strong>：相对于 $288\,\text{GB/s}$ 峰值达到 <strong>~66.3%</strong>（若按 Laptop 16 Gbps 的 $256\,\text{GB/s}$ 计，高达 <strong>~74.6%</strong>）！</li>
+</ul>
+<p>剩余约 <strong>25%–34%</strong> 的性能鸿沟并非来自 Python 开销，而是由三大系统因素构成：</p>
+<ol>
+<li><strong>尾部批次收缩（Wave Tail Effect）</strong>：256 条请求的长度各不相同，当最后一批长序列收尾时，并发度 $B$ 从 48 跌落至 $16 \to 8 \to 1$，单 token 均摊权重流量 $V_W / B$ 从 $25\,\text{MB}$ 暴涨至 $1.2\,\text{GB}$。</li>
+<li><strong>抢占与重算（Preemption Churn）</strong>：<code>Scheduler.schedule()</code> 在显存紧张时抢占 <code>running</code> 队尾并释放其 KV Block；由于随机 Prompt 无法命中 Prefix Cache，被抢占序列重新进入 Prefill 时必须重算全部历史 token。</li>
+<li><strong>CUDA Graph 向上补齐（Padding）</strong>：<code>ModelRunner.run_model()</code> 将非对齐批次（如 $B=33$）向上取整到 <code>graph_bs</code>（如 $48$），虽然 <code>slot_mapping=-1</code> 与 <code>context_lens=0</code> 跳过了冗余 KV 写/读，但 QKV/MLP 线性层仍对补齐槽位执行了多余计算。</li>
+</ol>
+<hr>
+<h2 id="part-bnano-vllm-五大核心工程扩展实战蓝图">Part B：Nano-vLLM 五大核心工程扩展实战蓝图</h2>
+<p>吃透 <code>nano-vllm</code> 最好的方式是亲手把它往生产级能力演进。以下 5 个扩展按从外围到核心的工程难度递增，每一项都直接锚定真实源文件与函数签名。</p>
+<hr>
+<h3 id="extension-1-扩展-top-k-top-pnucleus采样与-greedy-支持"><span class="step-badge">Extension 1</span> 扩展 Top-k / Top-p（Nucleus）采样与 Greedy 支持</h3>
+<p><strong>现状诊断</strong>：当前 <code>nanovllm/sampling_params.py</code> 仅支持 <code>temperature &gt; 1e-10</code>（甚至显式 <code>assert</code> 禁止了 greedy 采样），<code>nanovllm/layers/sampler.py</code> 仅用 4 行代码完成了温度缩放 + Gumbel-Max 采样。</p>
+<p><strong>改造清单</strong>：</p>
+<ol>
+<li><code>nanovllm/sampling_params.py</code>：新增 <code>top_k: int = -1</code>（<code>-1</code> 表示禁用）、<code>top_p: float = 1.0</code>，放宽 <code>temperature &gt;= 0.0</code>（<code>0.0</code> 走贪婪 <code>argmax</code>）。</li>
+<li><code>nanovllm/engine/sequence.py</code>：在 <code>Sequence.__init__</code> 中保存 <code>self.top_k</code> 与 <code>self.top_p</code>。<strong>注意</strong>：无需修改 <code>Sequence.__getstate__</code>！因为 <code>ModelRunner.run()</code>（<code>model_runner.py:216-218</code>）只在 <code>self.rank == 0</code> 上执行 <code>prepare_sample()</code> 与 <code>self.sampler()</code>，非 0 号 TP worker 从不接触采样参数。</li>
+<li><code>nanovllm/engine/model_runner.py</code>：修改 <code>prepare_sample(seqs)</code> 返回三元组 <code>(temperatures, top_ks, top_ps)</code>（均使用 <code>pin_memory=True</code> + <code>.cuda(non_blocking=True)</code>）。</li>
+<li><code>nanovllm/layers/sampler.py</code>：实现<strong>零 GPU→CPU 同步、完全兼容 <code>@torch.compile</code></strong> 的批量 Top-k + Top-p 采样器。</li>
+</ol>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 1) nanovllm/sampling_params.py</span>
+<span class="hljs-keyword">from</span> dataclasses <span class="hljs-keyword">import</span> dataclass
+
+<span class="hljs-meta">@dataclass(<span class="hljs-params">slots=<span class="hljs-literal">True</span></span>)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">SamplingParams</span>:
+    temperature: <span class="hljs-built_in">float</span> = <span class="hljs-number">1.0</span>
+    max_tokens: <span class="hljs-built_in">int</span> = <span class="hljs-number">64</span>
+    ignore_eos: <span class="hljs-built_in">bool</span> = <span class="hljs-literal">False</span>
+    top_k: <span class="hljs-built_in">int</span> = -<span class="hljs-number">1</span>          <span class="hljs-comment"># -1 表示不截断（等价于 vocab_size）</span>
+    top_p: <span class="hljs-built_in">float</span> = <span class="hljs-number">1.0</span>       <span class="hljs-comment"># 1.0 表示不截断</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__post_init__</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">assert</span> <span class="hljs-variable language_">self</span>.temperature &gt;= <span class="hljs-number">0.0</span>, <span class="hljs-string">&quot;temperature must be non-negative&quot;</span>
+        <span class="hljs-keyword">assert</span> <span class="hljs-variable language_">self</span>.top_k == -<span class="hljs-number">1</span> <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.top_k &gt;= <span class="hljs-number">1</span>, <span class="hljs-string">&quot;top_k must be -1 or &gt;= 1&quot;</span>
+        <span class="hljs-keyword">assert</span> <span class="hljs-number">0.0</span> &lt; <span class="hljs-variable language_">self</span>.top_p &lt;= <span class="hljs-number">1.0</span>, <span class="hljs-string">&quot;top_p must be in (0, 1]&quot;</span>
+</code></pre>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 2) nanovllm/engine/model_runner.py -&gt; prepare_sample &amp; run</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">prepare_sample</span>(<span class="hljs-params">self, seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>]</span>):
+    temperatures = torch.tensor([s.temperature <span class="hljs-keyword">for</span> s <span class="hljs-keyword">in</span> seqs], dtype=torch.float32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+    top_ks = torch.tensor([s.top_k <span class="hljs-keyword">for</span> s <span class="hljs-keyword">in</span> seqs], dtype=torch.int64, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+    top_ps = torch.tensor([s.top_p <span class="hljs-keyword">for</span> s <span class="hljs-keyword">in</span> seqs], dtype=torch.float32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+    <span class="hljs-keyword">return</span> temperatures, top_ks, top_ps
+
+<span class="hljs-comment"># 在 ModelRunner.run() 中：</span>
+<span class="hljs-comment"># sample_args = self.prepare_sample(seqs) if self.rank == 0 else None</span>
+<span class="hljs-comment"># token_ids = self.sampler(logits, *sample_args).tolist() if self.rank == 0 else None</span>
+</code></pre>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 3) nanovllm/layers/sampler.py（零 CPU 同步、可编译、在排序空间直接 Gumbel-Max 避免 scatter_）</span>
+<span class="hljs-keyword">import</span> torch
+<span class="hljs-keyword">from</span> torch <span class="hljs-keyword">import</span> nn
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Sampler</span>(nn.Module):
+
+<span class="hljs-meta">    @torch.compile</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">
+        self,
+        logits: torch.Tensor,         <span class="hljs-comment"># [B, V]</span>
+        temperatures: torch.Tensor,   <span class="hljs-comment"># [B]</span>
+        top_ks: torch.Tensor,         <span class="hljs-comment"># [B], -1 表示禁用</span>
+        top_ps: torch.Tensor,         <span class="hljs-comment"># [B], (0, 1]</span>
+    </span>) -&gt; torch.Tensor:
+        vocab_size = logits.size(-<span class="hljs-number">1</span>)
+        greedy_mask = temperatures &lt;= <span class="hljs-number">1e-6</span>
+        safe_temps = torch.where(greedy_mask, torch.ones_like(temperatures), temperatures)
+        logits = logits.<span class="hljs-built_in">float</span>().div(safe_temps.unsqueeze(<span class="hljs-number">1</span>))
+
+        <span class="hljs-comment"># 升序排列：最大 logit 在末尾列 [-1]，对齐 vLLM V1 apply_top_k_top_p 的无分支设计</span>
+        logits_sort, logits_idx = logits.sort(dim=-<span class="hljs-number">1</span>, descending=<span class="hljs-literal">False</span>)
+
+        <span class="hljs-comment"># 1) Top-k 过滤：k &lt;= 0 映射为 vocab_size（不截断）</span>
+        k = torch.where(top_ks &gt; <span class="hljs-number">0</span>, top_ks.clamp(<span class="hljs-built_in">max</span>=vocab_size), vocab_size)
+        k_thresh_idx = (vocab_size - k).unsqueeze(<span class="hljs-number">1</span>)                         <span class="hljs-comment"># [B, 1]</span>
+        k_thresh = logits_sort.gather(dim=-<span class="hljs-number">1</span>, index=k_thresh_idx)            <span class="hljs-comment"># [B, 1]</span>
+        logits_sort = logits_sort.masked_fill(logits_sort &lt; k_thresh, <span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;-inf&quot;</span>))
+
+        <span class="hljs-comment"># 2) Top-p (Nucleus) 过滤：升序累积概率 &lt;= 1 - p 的尾部小概率词被屏蔽</span>
+        probs_sort = torch.softmax(logits_sort, dim=-<span class="hljs-number">1</span>)
+        probs_cumsum = torch.cumsum(probs_sort, dim=-<span class="hljs-number">1</span>)
+        top_p_mask = probs_cumsum &lt;= (<span class="hljs-number">1.0</span> - top_ps.unsqueeze(<span class="hljs-number">1</span>))
+        top_p_mask[:, -<span class="hljs-number">1</span>] = <span class="hljs-literal">False</span>                                            <span class="hljs-comment"># 至少保留概率最大的 1 个 token</span>
+        logits_sort = logits_sort.masked_fill(top_p_mask, <span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;-inf&quot;</span>))
+
+        <span class="hljs-comment"># 3) 在已排序空间直接重归一化并执行 Gumbel-Max，再 gather 映射回原词表 ID（省去 scatter_）</span>
+        probs_filtered = torch.softmax(logits_sort, dim=-<span class="hljs-number">1</span>)
+        gumbel_noise = torch.empty_like(probs_filtered).exponential_(<span class="hljs-number">1</span>).clamp_min_(<span class="hljs-number">1e-10</span>)
+        sorted_sampled = probs_filtered.div(gumbel_noise).argmax(dim=-<span class="hljs-number">1</span>, keepdim=<span class="hljs-literal">True</span>)
+        sampled_tokens = logits_idx.gather(dim=-<span class="hljs-number">1</span>, index=sorted_sampled).squeeze(-<span class="hljs-number">1</span>)
+
+        <span class="hljs-comment"># 4) Greedy 路径直接取排序后最后一列（最大值索引），零图断（no graph break）</span>
+        greedy_tokens = logits_idx[:, -<span class="hljs-number">1</span>]
+        <span class="hljs-keyword">return</span> torch.where(greedy_mask, greedy_tokens, sampled_tokens)
+</code></pre>
+<div class="takeaway"><p><strong>vLLM V1 生产对照（<code>vllm/v1/sample/ops/topk_topp_sampler.py</code>）</strong>：上述升序排序 + <code>probs_sum &lt;= 1 - p</code> + <code>top_p_mask[:, -1] = False</code> 的核心逻辑与 vLLM V1 的 <code>apply_top_k_top_p()</code> 完全一致。不同之处在于，对于 $V = 151{,}936$ 的大词表，全词表 <code>sort</code> 具有 $O(V \log V)$ 复杂度；因此 vLLM V1 在生产默认启用 <code>flashinfer_sample()</code>，利用 <strong>Rejection Sampling（拒绝采样）</strong> 在无需排序的情况下完成数学等价的 Top-k/Top-p 采样。</p>
+</div>
+<hr>
+<h3 id="extension-2-升级为全统一混合批-chunked-prefill消除-itl-队头阻塞"><span class="step-badge">Extension 2</span> 升级为全统一混合批 Chunked Prefill（消除 ITL 队头阻塞）</h3>
+<p><strong>现状诊断</strong>：细读 <code>upstream/nanovllm/engine/scheduler.py</code> 会发现，当前版本已经实现了<strong>仅限第一条 Prefill 序列的切片</strong>（<code>line 42: if remaining &lt; num_tokens and scheduled_seqs: break</code>），但仍存在三大结构性限制：</p>
+<ol>
+<li><strong>Prefill / Decode 硬互斥</strong>（<code>line 54: if scheduled_seqs: return scheduled_seqs, True</code>）：只要队列里有一条等待 Prefill 的序列，所有正在 Decode 的请求就必须整步挂起，引发严重的 <strong>ITL（Inter-Token Latency）尖刺</strong>。</li>
+<li><strong>仅允许第 1 条 Prefill 切片</strong>：第 2 条序列若无法完整塞入 <code>remaining</code> 预算就会被丢弃，浪费 Compute-Bound 算力。</li>
+<li><strong>语义混用</strong>：<code>Sequence.num_cached_tokens</code> 同时承担了「前缀缓存命中数」与「已计算完成数」两个职责，<code>ModelRunner</code> 也不得不维护 <code>prepare_prefill</code> 与 <code>prepare_decode</code> 两套并行逻辑。</li>
+</ol>
+<p><strong>改造蓝图（对齐 vLLM V1 <code>vllm/v1/core/sched/scheduler.py</code>）</strong>：</p>
+<ol>
+<li><strong><code>nanovllm/engine/sequence.py</code></strong>：显式新增 <code>self.num_computed_tokens = 0</code>，将前缀缓存命中与计算进度解耦；定义 <code>@property def num_uncomputed_tokens(self): return self.num_tokens - self.num_computed_tokens</code>。</li>
+<li><strong><code>nanovllm/engine/scheduler.py</code></strong>：重构 <code>schedule() -&gt; list[Sequence]</code>（彻底移除 <code>is_prefill</code> 布尔值），采用 <strong>Running 优先（保障 Decode ITL）+ Waiting 拼车（填满 <code>max_num_batched_tokens</code>）</strong> 的统一 Token 预算循环：</li>
+</ol>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/scheduler.py（统一混合批 Chunked Prefill 调度核心）</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">schedule</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>]:
+    scheduled_seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>] = []
+    token_budget = <span class="hljs-variable language_">self</span>.max_num_batched_tokens
+
+    <span class="hljs-comment"># Pass 1: 优先调度 running（包含 Decode 和未完成的 Chunked Prefill），保障低 ITL</span>
+    next_running = deque()
+    <span class="hljs-keyword">while</span> <span class="hljs-variable language_">self</span>.running <span class="hljs-keyword">and</span> <span class="hljs-built_in">len</span>(scheduled_seqs) &lt; <span class="hljs-variable language_">self</span>.max_num_seqs <span class="hljs-keyword">and</span> token_budget &gt; <span class="hljs-number">0</span>:
+        seq = <span class="hljs-variable language_">self</span>.running.popleft()
+        num_new_tokens = <span class="hljs-built_in">min</span>(seq.num_uncomputed_tokens, token_budget)
+        <span class="hljs-comment"># 检查是否需要为新 token 追加 KV Block（Decode 边界或动态按块分配）</span>
+        <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.block_manager.can_append_tokens(seq, num_new_tokens):
+            <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.running:
+                <span class="hljs-variable language_">self</span>.preempt(<span class="hljs-variable language_">self</span>.running.pop())
+            <span class="hljs-keyword">else</span>:
+                <span class="hljs-variable language_">self</span>.preempt(seq)
+                seq = <span class="hljs-literal">None</span>
+                <span class="hljs-keyword">break</span>
+        <span class="hljs-keyword">if</span> seq <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+            <span class="hljs-keyword">continue</span>
+        <span class="hljs-variable language_">self</span>.block_manager.may_append_tokens(seq, num_new_tokens)
+        seq.num_scheduled_tokens = num_new_tokens
+        token_budget -= num_new_tokens
+        scheduled_seqs.append(seq)
+        next_running.append(seq)
+    next_running.extend(<span class="hljs-variable language_">self</span>.running)
+    <span class="hljs-variable language_">self</span>.running = next_running
+
+    <span class="hljs-comment"># Pass 2: 用剩余 token_budget 从 waiting 吸收任意条 Prefill（允许任意一条被切片）</span>
+    <span class="hljs-keyword">while</span> <span class="hljs-variable language_">self</span>.waiting <span class="hljs-keyword">and</span> <span class="hljs-built_in">len</span>(scheduled_seqs) &lt; <span class="hljs-variable language_">self</span>.max_num_seqs <span class="hljs-keyword">and</span> token_budget &gt; <span class="hljs-number">0</span>:
+        seq = <span class="hljs-variable language_">self</span>.waiting[<span class="hljs-number">0</span>]
+        num_cached_blocks = <span class="hljs-variable language_">self</span>.block_manager.can_allocate(seq)
+        <span class="hljs-keyword">if</span> num_cached_blocks == -<span class="hljs-number">1</span>:
+            <span class="hljs-keyword">break</span>
+        <span class="hljs-variable language_">self</span>.block_manager.allocate(seq, num_cached_blocks)
+        seq.num_computed_tokens = num_cached_blocks * <span class="hljs-variable language_">self</span>.block_size
+        num_new_tokens = <span class="hljs-built_in">min</span>(seq.num_uncomputed_tokens, token_budget)
+        seq.num_scheduled_tokens = num_new_tokens
+        seq.status = SequenceStatus.RUNNING
+        <span class="hljs-variable language_">self</span>.waiting.popleft()
+        <span class="hljs-variable language_">self</span>.running.append(seq)
+        token_budget -= num_new_tokens
+        scheduled_seqs.append(seq)
+
+    <span class="hljs-keyword">assert</span> scheduled_seqs
+    <span class="hljs-keyword">return</span> scheduled_seqs
+</code></pre>
+<ol start="3">
+<li><strong><code>nanovllm/engine/model_runner.py</code> + <code>layers/attention.py</code> + <code>layers/embed_head.py</code></strong>：
+<ul>
+<li>将 <code>prepare_prefill</code> 与 <code>prepare_decode</code> 合并为统一 <code>prepare_batch(seqs)</code>：对每条序列（无论 <code>seqlen_q == 1</code> 的 Decode 还是 <code>seqlen_q &gt; 1</code> 的 Prefill 切片），统一构造 <code>start = seq.num_computed_tokens</code>、<code>end = start + seq.num_scheduled_tokens</code>、<code>cu_seqlens_q</code>、<code>cu_seqlens_k</code>、<code>slot_mapping</code> 以及 <code>block_tables</code>。</li>
+<li><strong>纯 Decode 快速通道保留 CUDA Graph</strong>：当 <code>max_seqlen_q == 1</code> 时，设置 <code>is_pure_decode = True</code>，继续命中 <code>self.graphs[...].replay()</code> 与 <code>flash_attn_with_kvcache</code>；当 <code>max_seqlen_q &gt; 1</code>（纯 Prefill 或混合批）时，走统一的 <code>flash_attn_varlen_func(q, k_cache, v_cache, ..., block_table=context.block_tables)</code>——FlashAttention 原生支持在同一 varlen batch 内混合 <code>seqlen_q = 1</code> 与 <code>seqlen_q = 512</code>！</li>
+<li><strong>避免中间 Prefill 切片浪费 LM Head 计算</strong>：在 <code>ParallelLMHead.forward()</code>（<code>embed_head.py:56-66</code>）中，仅对<strong>本步完成全部 Prompt 或处于 Decode 阶段</strong>的序列（即 <code>seq.num_computed_tokens + seq.num_scheduled_tokens == seq.num_tokens</code>）提取末位 hidden state 参与词表投影，中间切片直接跳过 LM Head GEMM 与采样。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="extension-3-修复-blockmanager-的-on-dequeremove-并加入-prefix-cache-命中率指标"><span class="step-badge">Extension 3</span> 修复 <code>BlockManager</code> 的 $O(N)$ <code>deque.remove()</code> 并加入 Prefix Cache 命中率指标</h3>
+<p><strong>瓶颈定位</strong>：在 <code>upstream/nanovllm/engine/block_manager.py:86-88</code> 中，当某条新序列的 Prefix Hash 命中了一个 <code>ref_count == 0</code> 的已释放块（尚未被 LRU 淘汰）时，需要将其从 <code>free_block_ids</code> 队列中间「复活」：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># upstream/nanovllm/engine/block_manager.py:85-88</span>
+<span class="hljs-keyword">else</span>:
+    block.ref_count = <span class="hljs-number">1</span>
+    <span class="hljs-variable language_">self</span>.free_block_ids.remove(block_id)   <span class="hljs-comment"># ⚠️ O(N) 线性扫描！</span>
+    <span class="hljs-variable language_">self</span>.used_block_ids.add(block_id)
+</code></pre>
+<p>在 RTX 4070（~185 blocks）上这行代码几乎无感；但当迁移到 H100 80 GB 并调小 <code>block_size=16</code> 时，总物理块数 $N$ 可突破 $10^5$。若一批 64 条共享长系统提示词的请求同时复活数百个缓存块，单步调度就会触发数千万次指针遍历，直接把 Python 主线程卡死在几十毫秒！</p>
+<p><strong>$O(1)$ 侵入式双向链表改造（1:1 复刻 vLLM V1 <code>FreeKVCacheBlockQueue</code>）</strong>：
+参考 <code>upstream-vllm/vllm/v1/core/kv_cache_utils.py:248-420</code>，直接在 <code>Block</code> 对象本身挂载 <code>prev_free</code> / <code>next_free</code> 指针（零额外 Node 对象分配），并使用头尾哨兵节点消除所有空指针分支：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/block_manager.py</span>
+<span class="hljs-keyword">from</span> collections <span class="hljs-keyword">import</span> deque
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Block</span>:
+    __slots__ = (<span class="hljs-string">&quot;block_id&quot;</span>, <span class="hljs-string">&quot;ref_count&quot;</span>, <span class="hljs-string">&quot;hash&quot;</span>, <span class="hljs-string">&quot;token_ids&quot;</span>, <span class="hljs-string">&quot;prev_free&quot;</span>, <span class="hljs-string">&quot;next_free&quot;</span>)
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, block_id: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-variable language_">self</span>.block_id = block_id
+        <span class="hljs-variable language_">self</span>.ref_count = <span class="hljs-number">0</span>
+        <span class="hljs-variable language_">self</span>.<span class="hljs-built_in">hash</span> = -<span class="hljs-number">1</span>
+        <span class="hljs-variable language_">self</span>.token_ids: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>] = []
+        <span class="hljs-variable language_">self</span>.prev_free: Block | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+        <span class="hljs-variable language_">self</span>.next_free: Block | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">update</span>(<span class="hljs-params">self, <span class="hljs-built_in">hash</span>: <span class="hljs-built_in">int</span>, token_ids: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]</span>):
+        <span class="hljs-variable language_">self</span>.<span class="hljs-built_in">hash</span> = <span class="hljs-built_in">hash</span>
+        <span class="hljs-variable language_">self</span>.token_ids = token_ids
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">reset</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-variable language_">self</span>.ref_count = <span class="hljs-number">1</span>
+        <span class="hljs-variable language_">self</span>.<span class="hljs-built_in">hash</span> = -<span class="hljs-number">1</span>
+        <span class="hljs-variable language_">self</span>.token_ids = []
+
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">FreeBlockQueue</span>:
+    <span class="hljs-string">&quot;&quot;&quot;O(1) popleft / append / remove 侵入式双向链表（对齐 vLLM V1 FreeKVCacheBlockQueue）&quot;&quot;&quot;</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, blocks: <span class="hljs-built_in">list</span>[Block]</span>):
+        <span class="hljs-variable language_">self</span>.num_free_blocks = <span class="hljs-built_in">len</span>(blocks)
+        <span class="hljs-variable language_">self</span>.fake_head = Block(-<span class="hljs-number">1</span>)
+        <span class="hljs-variable language_">self</span>.fake_tail = Block(-<span class="hljs-number">1</span>)
+        prev = <span class="hljs-variable language_">self</span>.fake_head
+        <span class="hljs-keyword">for</span> blk <span class="hljs-keyword">in</span> blocks:
+            prev.next_free = blk
+            blk.prev_free = prev
+            prev = blk
+        prev.next_free = <span class="hljs-variable language_">self</span>.fake_tail
+        <span class="hljs-variable language_">self</span>.fake_tail.prev_free = prev
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__len__</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.num_free_blocks
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">popleft</span>(<span class="hljs-params">self</span>) -&gt; Block:
+        blk = <span class="hljs-variable language_">self</span>.fake_head.next_free
+        <span class="hljs-keyword">assert</span> blk <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span> <span class="hljs-keyword">and</span> blk <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.fake_tail, <span class="hljs-string">&quot;No free blocks&quot;</span>
+        nxt = blk.next_free
+        <span class="hljs-variable language_">self</span>.fake_head.next_free = nxt
+        nxt.prev_free = <span class="hljs-variable language_">self</span>.fake_head
+        blk.prev_free = blk.next_free = <span class="hljs-literal">None</span>
+        <span class="hljs-variable language_">self</span>.num_free_blocks -= <span class="hljs-number">1</span>
+        <span class="hljs-keyword">return</span> blk
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">append</span>(<span class="hljs-params">self, blk: Block</span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">assert</span> blk.prev_free <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span> <span class="hljs-keyword">and</span> blk.next_free <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>
+        last = <span class="hljs-variable language_">self</span>.fake_tail.prev_free
+        last.next_free = blk
+        blk.prev_free = last
+        blk.next_free = <span class="hljs-variable language_">self</span>.fake_tail
+        <span class="hljs-variable language_">self</span>.fake_tail.prev_free = blk
+        <span class="hljs-variable language_">self</span>.num_free_blocks += <span class="hljs-number">1</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">remove</span>(<span class="hljs-params">self, blk: Block</span>) -&gt; <span class="hljs-literal">None</span>:
+        prev, nxt = blk.prev_free, blk.next_free
+        <span class="hljs-keyword">assert</span> prev <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span> <span class="hljs-keyword">and</span> nxt <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>, <span class="hljs-string">f&quot;Block <span class="hljs-subst">{blk.block_id}</span> not in free queue&quot;</span>
+        prev.next_free = nxt
+        nxt.prev_free = prev
+        blk.prev_free = blk.next_free = <span class="hljs-literal">None</span>
+        <span class="hljs-variable language_">self</span>.num_free_blocks -= <span class="hljs-number">1</span>
+</code></pre>
+<p>同时，参考 <code>upstream-vllm/vllm/v1/metrics/stats.py:40-100</code> 的 <code>CachingMetrics</code>，在 <code>BlockManager</code> 中加入<strong>滑动窗口 Prefix Cache 命中率统计</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">PrefixCacheMetrics</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, window_size: <span class="hljs-built_in">int</span> = <span class="hljs-number">1000</span></span>):
+        <span class="hljs-variable language_">self</span>.window_size = window_size
+        <span class="hljs-variable language_">self</span>.history: deque[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>]] = deque()   <span class="hljs-comment"># (query_tokens, hit_tokens)</span>
+        <span class="hljs-variable language_">self</span>.window_queries = <span class="hljs-number">0</span>
+        <span class="hljs-variable language_">self</span>.window_hits = <span class="hljs-number">0</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">observe</span>(<span class="hljs-params">self, query_tokens: <span class="hljs-built_in">int</span>, hit_tokens: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-keyword">if</span> query_tokens &lt;= <span class="hljs-number">0</span>:
+            <span class="hljs-keyword">return</span>
+        <span class="hljs-variable language_">self</span>.history.append((query_tokens, hit_tokens))
+        <span class="hljs-variable language_">self</span>.window_queries += query_tokens
+        <span class="hljs-variable language_">self</span>.window_hits += hit_tokens
+        <span class="hljs-keyword">if</span> <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.history) &gt; <span class="hljs-variable language_">self</span>.window_size:
+            old_q, old_h = <span class="hljs-variable language_">self</span>.history.popleft()
+            <span class="hljs-variable language_">self</span>.window_queries -= old_q
+            <span class="hljs-variable language_">self</span>.window_hits -= old_h
+
+<span class="hljs-meta">    @property</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">hit_rate</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">float</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.window_hits / <span class="hljs-variable language_">self</span>.window_queries <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.window_queries &gt; <span class="hljs-number">0</span> <span class="hljs-keyword">else</span> <span class="hljs-number">0.0</span>
+</code></pre>
+<p>在 <code>BlockManager.allocate(seq, num_cached_blocks)</code> 末尾调用 <code>self.metrics.observe(seq.num_prompt_tokens, num_cached_blocks * self.block_size)</code>，并将原 <code>self.free_block_ids.remove(block_id)</code> 替换为 <code>self.free_queue.remove(block)</code>，时间复杂度即由 $O(N)$ 降至严格 $O(1)$。</p>
+<hr>
+<h3 id="extension-4-为-linearbase-与-loaderpy-扩展-fp8w8a8与-w4a16-量化"><span class="step-badge">Extension 4</span> 为 <code>LinearBase</code> 与 <code>loader.py</code> 扩展 FP8（W8A8）与 W4A16 量化</h3>
+<p><strong>现状诊断</strong>：<code>nanovllm/layers/linear.py</code> 中所有线性层均直接继承 <code>LinearBase</code>、以 <code>hf_config.dtype</code>（BF16）创建权重并调用 <code>F.linear</code>；<code>nanovllm/utils/loader.py</code> 仅遍历 <code>*.safetensors</code> 按名称匹配权重并分发给 <code>param.weight_loader</code>。</p>
+<p><strong>核心改造设计（FP8 W8A8 动态激活量化 + <code>torch._scaled_mm</code>）</strong>：
+RTX 4070（Ada SM89）与 H100（Hopper SM90）原生配备 <code>float8_e4m3fn</code> Tensor Core，PyTorch 2.4+ 通过 <code>torch._scaled_mm</code> 直接暴露硬件 FP8 GEMM。关键工程要点在于<strong>将量化策略抽象为可插拔的 <code>quant_method</code>，并保证 TP 切分与权重/缩放因子加载一致</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/layers/linear.py（新增 FP8 W8A8 量化方法与 LinearBase 钩子）</span>
+FP8_MAX = torch.finfo(torch.float8_e4m3fn).<span class="hljs-built_in">max</span>  <span class="hljs-comment"># 448.0</span>
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">FP8LinearMethod</span>:
+    <span class="hljs-string">&quot;&quot;&quot;W8A8 动态 per-token 激活量化 + per-channel 权重量化（兼容 Ada SM89 / Hopper SM90）&quot;&quot;&quot;</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">create_weights</span>(<span class="hljs-params">self, layer: LinearBase, input_size_per_partition: <span class="hljs-built_in">int</span>, output_size_per_partition: <span class="hljs-built_in">int</span></span>):
+        layer.weight = nn.Parameter(
+            torch.empty(output_size_per_partition, input_size_per_partition, dtype=torch.float8_e4m3fn),
+            requires_grad=<span class="hljs-literal">False</span>,
+        )
+        <span class="hljs-comment"># per-channel weight_scale: [output_size_per_partition, 1]</span>
+        layer.weight_scale = nn.Parameter(
+            torch.empty(output_size_per_partition, <span class="hljs-number">1</span>, dtype=torch.float32),
+            requires_grad=<span class="hljs-literal">False</span>,
+        )
+        layer.weight.weight_loader = layer.weight_loader
+        <span class="hljs-comment"># RowParallelLinear 沿 input_dim(dim=1) 切分，但 per-channel weight_scale 仅与 output_dim(dim=0) 相关，需广播复制！</span>
+        layer.weight_scale.weight_loader = (
+            layer.scale_weight_loader <span class="hljs-keyword">if</span> <span class="hljs-built_in">hasattr</span>(layer, <span class="hljs-string">&quot;scale_weight_loader&quot;</span>) <span class="hljs-keyword">else</span> layer.weight_loader
+        )
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">apply</span>(<span class="hljs-params">self, layer: LinearBase, x: torch.Tensor, bias: torch.Tensor | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span></span>) -&gt; torch.Tensor:
+        orig_shape = x.shape
+        x_2d = x.reshape(-<span class="hljs-number">1</span>, orig_shape[-<span class="hljs-number">1</span>])
+        <span class="hljs-comment"># 1) 动态 per-token 量化激活：x_scale 形状 [M, 1]，float32</span>
+        x_scale = x_2d.<span class="hljs-built_in">abs</span>().amax(dim=-<span class="hljs-number">1</span>, keepdim=<span class="hljs-literal">True</span>).<span class="hljs-built_in">float</span>().clamp(<span class="hljs-built_in">min</span>=<span class="hljs-number">1e-12</span>) / FP8_MAX
+        x_fp8 = (x_2d.<span class="hljs-built_in">float</span>() / x_scale).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn)
+        <span class="hljs-comment"># 2) torch._scaled_mm 要求矩阵 B (weight.t()) 为列主序（即 weight 行主序连续）</span>
+        out = torch._scaled_mm(
+            x_fp8,
+            layer.weight.t(),
+            scale_a=x_scale,
+            scale_b=layer.weight_scale.t(),
+            out_dtype=x.dtype,
+            bias=bias,
+        )
+        <span class="hljs-keyword">return</span> out.reshape(*orig_shape[:-<span class="hljs-number">1</span>], -<span class="hljs-number">1</span>)
+</code></pre>
+<p>在 <code>loader.py</code> 与各 TP 线性层中必须同步处理的 3 个易错细节：</p>
+<ol>
+<li><strong>打包权重与 <code>weight_scale</code> 的联合映射</strong>：Qwen3 FP8 checkpoint 中同时存在 <code>q_proj.weight</code> 与 <code>q_proj.weight_scale_inv</code>（或 <code>weight_scale</code>）。<code>loader.py</code> 现有逻辑 <code>if k in weight_name: param_name = weight_name.replace(k, v)</code> 会自动将 <code>q_proj.weight_scale</code> 映射为 <code>qkv_proj.weight_scale</code> 并带上 <code>shard_id=&quot;q&quot;</code>——只要 <code>QKVParallelLinear.weight_loader</code> 和 <code>MergedColumnParallelLinear.weight_loader</code> 对 2D 的 <code>weight_scale</code>（<code>[N_local, 1]</code>）同样按 <code>tp_dim = 0</code> 切分拷贝即可！</li>
+<li><strong><code>RowParallelLinear</code> 的缩放因子不能按列切分</strong>：<code>RowParallelLinear</code> 的 <code>tp_dim = 1</code>（输入维切分），但 per-channel <code>weight_scale</code> 形状是 <code>[output_size, 1]</code>（输出维全量复制）。因此必须给 <code>RowParallelLinear</code> 单独提供 <code>scale_weight_loader</code> 直接全量 <code>copy_</code>，并且 <code>dist.all_reduce(y)</code> 必须在 <code>torch._scaled_mm</code> 输出的 <strong>BF16 精度</strong>上执行，绝不可在 FP8 空间规约。</li>
+<li><strong>W4A16（AWQ / GPTQ）对比</strong>：若目标不是提速 Prefill 而是极限压缩低并发显存占用，可将 <code>weight</code> 替换为按 8 个 INT4 打包的 <code>qweight</code>（<code>torch.int32</code>，形状 <code>[K // 8, N_local]</code>）、分组 <code>scales</code>（<code>[K // group_size, N_local]</code>）和 <code>qzeros</code>，在 <code>apply()</code> 中调用融合反量化 GEMM（如 Marlin / Triton W4A16 内核）。W4A16 将权重带宽 $V_W$ 砍至 $1/4$（Qwen3-0.6B 权重从 $1.2\,\text{GB}$ 降至 $0.3\,\text{GB}$），但反量化计算本身会增加高算强 Prefill 的开销；而 FP8 W8A8 同时获得 $2\times$ 权重带宽与 $2\times$ Tensor Core 算力。</li>
+</ol>
+<hr>
+<h3 id="extension-5-构建-openai-兼容的流式-http-服务fastapi-asyncio"><span class="step-badge">Extension 5</span> 构建 OpenAI 兼容的流式 HTTP 服务（FastAPI + <code>asyncio</code>）</h3>
+<p><strong>现状诊断</strong>：<code>upstream/nanovllm/engine/llm_engine.py</code> 的 <code>generate()</code> 是阻塞式离线接口，仅在请求完全结束（<code>if seq.is_finished</code>）后批量返回结果，无法输出增量 SSE（Server-Sent Events）流，也无法在生成中途接收新请求。</p>
+<p><strong>核心改造分三步</strong>：</p>
+<ol>
+<li><strong>改造 <code>LLMEngine.step()</code> 输出单步增量 Token</strong>：将 <code>llm_engine.py:54</code> 从过滤 <code>seq.is_finished</code> 改为返回所有本步产生新 token 的 <code>(seq.seq_id, seq.last_token, seq.is_finished)</code>，同时新增 <code>abort_request(seq_id)</code> 接口，用于在客户端断连时立即从 <code>waiting</code>/<code>running</code> 移除并调用 <code>block_manager.deallocate(seq)</code> 归还 KV Block。</li>
+<li><strong>构建单进程异步驱动器 <code>AsyncLLMEngine</code> + 增量 UTF-8 安全解码</strong>：在后台 <code>asyncio.Task</code> 中驱动 <code>step()</code>，每步之间通过 <code>await asyncio.sleep(0)</code> 让出事件循环（允许 FastAPI 接收新请求并推送 SSE 帧，同时<strong>完全避免多线程并发修改 <code>Scheduler</code> 状态的数据竞争</strong>）。注意中文等多字节 UTF-8 字符可能横跨 2–3 个 BPE token，直接解码单个 <code>token_id</code> 会产生乱码 ``，必须通过增量前缀差值并延迟输出尾部不完整字节来保证文本完整性。</li>
+<li><strong>暴露 FastAPI <code>/v1/chat/completions</code> 流式接口</strong>：</li>
+</ol>
+<pre><code class="hljs language-python"><span class="hljs-comment"># server.py（可直接挂载在扩展后的 nanovllm 之上）</span>
+<span class="hljs-keyword">import</span> asyncio, json, time, uuid
+<span class="hljs-keyword">from</span> fastapi <span class="hljs-keyword">import</span> FastAPI, Request
+<span class="hljs-keyword">from</span> fastapi.responses <span class="hljs-keyword">import</span> StreamingResponse
+<span class="hljs-keyword">from</span> pydantic <span class="hljs-keyword">import</span> BaseModel
+<span class="hljs-keyword">from</span> nanovllm.engine.llm_engine <span class="hljs-keyword">import</span> LLMEngine
+<span class="hljs-keyword">from</span> nanovllm.sampling_params <span class="hljs-keyword">import</span> SamplingParams
+
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">AsyncLLMEngine</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, model_path: <span class="hljs-built_in">str</span>, **kwargs</span>):
+        <span class="hljs-variable language_">self</span>.engine = LLMEngine(model_path, **kwargs)
+        <span class="hljs-variable language_">self</span>.queues: <span class="hljs-built_in">dict</span>[<span class="hljs-built_in">int</span>, asyncio.Queue[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">bool</span>]]] = {}
+        <span class="hljs-variable language_">self</span>.has_work = asyncio.Event()
+        <span class="hljs-variable language_">self</span>._loop_task: asyncio.Task | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">start</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-variable language_">self</span>._loop_task = asyncio.create_task(<span class="hljs-variable language_">self</span>._background_step_loop())
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">_background_step_loop</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">while</span> <span class="hljs-literal">True</span>:
+            <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.engine.is_finished():
+                <span class="hljs-variable language_">self</span>.has_work.clear()
+                <span class="hljs-keyword">await</span> <span class="hljs-variable language_">self</span>.has_work.wait()
+            <span class="hljs-comment"># step_stream() 返回 [(seq_id, new_token_id, is_finished), ...]</span>
+            step_deltas = <span class="hljs-variable language_">self</span>.engine.step_stream()
+            <span class="hljs-keyword">for</span> seq_id, token_id, finished <span class="hljs-keyword">in</span> step_deltas:
+                <span class="hljs-keyword">if</span> q := <span class="hljs-variable language_">self</span>.queues.get(seq_id):
+                    q.put_nowait((token_id, finished))
+            <span class="hljs-keyword">await</span> asyncio.sleep(<span class="hljs-number">0</span>)  <span class="hljs-comment"># 让出事件循环，处理新 HTTP 请求入队与 SSE flush</span>
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">generate_stream</span>(<span class="hljs-params">self, prompt_ids: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>], sp: SamplingParams</span>):
+        seq_id = <span class="hljs-variable language_">self</span>.engine.add_request_with_id(prompt_ids, sp)
+        q: asyncio.Queue[<span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">bool</span>]] = asyncio.Queue()
+        <span class="hljs-variable language_">self</span>.queues[seq_id] = q
+        <span class="hljs-variable language_">self</span>.has_work.<span class="hljs-built_in">set</span>()
+        generated_ids: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>] = []
+        emitted_len = <span class="hljs-number">0</span>
+        <span class="hljs-keyword">try</span>:
+            <span class="hljs-keyword">while</span> <span class="hljs-literal">True</span>:
+                token_id, finished = <span class="hljs-keyword">await</span> q.get()
+                generated_ids.append(token_id)
+                full_text = <span class="hljs-variable language_">self</span>.engine.tokenizer.decode(generated_ids, skip_special_tokens=<span class="hljs-literal">True</span>)
+                <span class="hljs-comment"># 若末尾出现 UTF-8 替换符 U+FFFD 且尚未结束，暂缓输出等待下一个 byte token</span>
+                <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> finished <span class="hljs-keyword">and</span> full_text.endswith(<span class="hljs-string">&quot;\ufffd&quot;</span>):
+                    <span class="hljs-keyword">continue</span>
+                delta = full_text[emitted_len:]
+                emitted_len = <span class="hljs-built_in">len</span>(full_text)
+                <span class="hljs-keyword">if</span> delta <span class="hljs-keyword">or</span> finished:
+                    <span class="hljs-keyword">yield</span> delta, finished
+                <span class="hljs-keyword">if</span> finished:
+                    <span class="hljs-keyword">break</span>
+        <span class="hljs-keyword">except</span> asyncio.CancelledError:
+            <span class="hljs-variable language_">self</span>.engine.abort_request(seq_id)   <span class="hljs-comment"># 客户端断连立即回收 KV Block</span>
+            <span class="hljs-keyword">raise</span>
+        <span class="hljs-keyword">finally</span>:
+            <span class="hljs-variable language_">self</span>.queues.pop(seq_id, <span class="hljs-literal">None</span>)
+
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">ChatRequest</span>(<span class="hljs-title class_ inherited__">BaseModel</span>):
+    model: <span class="hljs-built_in">str</span> = <span class="hljs-string">&quot;Qwen3-0.6B&quot;</span>
+    messages: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">dict</span>[<span class="hljs-built_in">str</span>, <span class="hljs-built_in">str</span>]]
+    temperature: <span class="hljs-built_in">float</span> = <span class="hljs-number">0.6</span>
+    max_tokens: <span class="hljs-built_in">int</span> = <span class="hljs-number">256</span>
+    stream: <span class="hljs-built_in">bool</span> = <span class="hljs-literal">True</span>
+
+
+app = FastAPI()
+async_engine: AsyncLLMEngine | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+
+<span class="hljs-meta">@app.post(<span class="hljs-params"><span class="hljs-string">&quot;/v1/chat/completions&quot;</span></span>)</span>
+<span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">chat_completions</span>(<span class="hljs-params">req: ChatRequest, raw_request: Request</span>):
+    prompt = async_engine.engine.tokenizer.apply_chat_template(
+        req.messages, tokenize=<span class="hljs-literal">False</span>, add_generation_prompt=<span class="hljs-literal">True</span>
+    )
+    prompt_ids = async_engine.engine.tokenizer.encode(prompt)
+    sp = SamplingParams(temperature=req.temperature, max_tokens=req.max_tokens)
+    req_id = <span class="hljs-string">f&quot;chatcmpl-<span class="hljs-subst">{uuid.uuid4().<span class="hljs-built_in">hex</span>[:<span class="hljs-number">12</span>]}</span>&quot;</span>
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">event_stream</span>():
+        <span class="hljs-keyword">async</span> <span class="hljs-keyword">for</span> delta, finished <span class="hljs-keyword">in</span> async_engine.generate_stream(prompt_ids, sp):
+            <span class="hljs-keyword">if</span> <span class="hljs-keyword">await</span> raw_request.is_disconnected():
+                <span class="hljs-keyword">break</span>
+            chunk = {
+                <span class="hljs-string">&quot;id&quot;</span>: req_id,
+                <span class="hljs-string">&quot;object&quot;</span>: <span class="hljs-string">&quot;chat.completion.chunk&quot;</span>,
+                <span class="hljs-string">&quot;created&quot;</span>: <span class="hljs-built_in">int</span>(time.time()),
+                <span class="hljs-string">&quot;model&quot;</span>: req.model,
+                <span class="hljs-string">&quot;choices&quot;</span>: [{
+                    <span class="hljs-string">&quot;index&quot;</span>: <span class="hljs-number">0</span>,
+                    <span class="hljs-string">&quot;delta&quot;</span>: {<span class="hljs-string">&quot;content&quot;</span>: delta} <span class="hljs-keyword">if</span> delta <span class="hljs-keyword">else</span> {},
+                    <span class="hljs-string">&quot;finish_reason&quot;</span>: <span class="hljs-string">&quot;stop&quot;</span> <span class="hljs-keyword">if</span> finished <span class="hljs-keyword">else</span> <span class="hljs-literal">None</span>,
+                }],
+            }
+            <span class="hljs-keyword">yield</span> <span class="hljs-string">f&quot;data: <span class="hljs-subst">{json.dumps(chunk, ensure_ascii=<span class="hljs-literal">False</span>)}</span>\n\n&quot;</span>
+        <span class="hljs-keyword">yield</span> <span class="hljs-string">&quot;data: [DONE]\n\n&quot;</span>
+
+    <span class="hljs-keyword">return</span> StreamingResponse(event_stream(), media_type=<span class="hljs-string">&quot;text/event-stream&quot;</span>)
+</code></pre>
+<div class="takeaway"><p><strong>vLLM V1 生产对照（<code>vllm/v1/engine/async_llm.py</code> + <code>core.py</code> + <code>detokenizer.py</code>）</strong>：上述单进程方案在并发数十路时非常轻量，但在数百并发下，FastAPI JSON 序列化、Tokenizer 编解码与 <code>step()</code> 共享同一个 Python GIL，会导致 GPU Decode 出现微秒到毫秒级的抖动。vLLM V1 因此将架构彻底拆分为多进程：<strong>API Server / <code>AsyncLLM</code> 进程</strong>（负责 HTTP、Tokenization 与 <code>IncrementalDetokenizer</code>）通过 ZMQ IPC 异步对接独立的 <strong><code>EngineCore</code> 进程</strong>（专心执行纯调度与 GPU 驱动），实现了真正的控制面/数据面隔离。</p>
+</div>
+<hr>
+<h2 id="capstone全栈架构与源码排障综合思考题">Capstone：全栈架构与源码排障综合思考题</h2>
+<details class="problem-details"><summary>思考题 1（BlockManager 与 Prefix Cache 边界陷阱）：为什么 <code>can_allocate()</code> 只匹配前 <code>seq.num_blocks - 1</code> 个块？</summary><div class="details-body"><p><strong>问题</strong>：查看 <code>upstream/nanovllm/engine/block_manager.py:62</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(seq.num_blocks - <span class="hljs-number">1</span>):
+</code></pre>
+<p>假如我们向引擎连续发送 2 条完全相同的 1,024-token 请求（<code>block_size = 256</code>，共 4 个满块），如果把循环边界改成 <code>range(seq.num_blocks)</code> 试图命中全部 4 个块，整个前向链路会在哪一行精准崩溃？</p>
+<p><strong>源码级解答</strong>：</p>
+<ol>
+<li>若全部 4 个块均命中，则 <code>num_cached_blocks = 4</code>，<code>seq.num_cached_tokens = 1024 == seq.num_tokens</code>。</li>
+<li>在 <code>Scheduler.schedule()</code>（<code>scheduler.py:39</code>）中计算得出 <code>num_tokens = seq.num_tokens - 4 * 256 = 0</code>，进而 <code>seq.num_scheduled_tokens = 0</code>。</li>
+<li>进入 <code>ModelRunner.prepare_prefill()</code>（<code>model_runner.py:139-146</code>），该序列向 <code>input_ids</code> 添加 0 个 token，<code>cu_seqlens_q</code> 中前后两项相等（<code>seqlen_q = 0</code>）。如果整个 batch 只有这条序列，<code>input_ids</code> 为空张量，直接触发 FlashAttention 异常；即使批次里还有其他序列，进入 <code>ParallelLMHead.forward()</code>（<code>embed_head.py:59</code>）：<pre><code class="hljs language-python">last_indices = context.cu_seqlens_q[<span class="hljs-number">1</span>:] - <span class="hljs-number">1</span>
+</code></pre>
+当第 0 条序列 <code>cu_seqlens_q = [0, 0, ...]</code> 时，<code>last_indices[0] = -1</code>——它不会报错，而是<strong>静默地错取批次中最后一条序列的最后一个 token 的 hidden state</strong> 作为当前序列的首个生成 logits！</li>
+<li>因此，无论 Nano-vLLM 还是 vLLM V1，都<strong>必须至少保留最后一个未缓存块（至少 1 个 token）重新前向计算</strong>，从而产出用于采样第一个输出 token 的 logits。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 2（多卡 TP + Preemption 场景下的共享内存溢出排障）：1 MiB <code>SharedMemory</code> 何时爆炸？</summary><div class="details-body"><p><strong>问题</strong>：结合 <code>Sequence.__getstate__()</code>（<code>sequence.py:72-74</code>）、<code>Scheduler.preempt()</code>（<code>scheduler.py:75-79</code>）以及 <code>ModelRunner.__init__</code> / <code>write_shm()</code>（<code>model_runner.py:43, 76-83</code>），分析当 <code>tensor_parallel_size = 4</code> 且发生高并发抢占时，为什么可能突然触发 <code>ValueError: memoryview assignment: lvalue and rvalue have different structures</code>？该如何从根源修复？</p>
+<p><strong>源码级解答</strong>：</p>
+<ol>
+<li><code>ModelRunner.__init__</code> 创建的共享内存固定为 <code>size = 2**20</code>（恰好 <strong>1 MiB</strong>）。</li>
+<li>正常 Decode 阶段，<code>seq.is_prefill == False</code>，<code>Sequence.__getstate__()</code> 仅打包 <code>self.last_token</code>（单个整数）+ <code>block_table</code>，每条序列序列化后仅几十字节，1 MiB 绰绰有余。</li>
+<li>但当显存耗尽触发 <code>Scheduler.preempt(seq)</code> 时，第 77 行将 <code>seq.is_prefill = True</code> 复位并把序列放回 <code>waiting</code> 队首。当该序列重新进入 Prefill 时，<code>Sequence.__getstate__()</code> 会打包<strong>完整的 <code>self.token_ids</code></strong>（Prompt + 此前已生成的全部 Completion tokens）！</li>
+<li>在 Python <code>pickle</code> 协议下，一个整数在 <code>[256, 65535]</code> 范围内占 3 字节（含操作码），加上列表封装与 <code>block_table</code>，若单批聚合了大量长序列（例如调大了 <code>max_num_batched_tokens</code> 或多条 32K 历史序列在 Chunked Prefill 首块被同步发送——注意当前 <code>__getstate__</code> 甚至没有切片只发 <code>[start:end]</code>，而是把整条 <code>self.token_ids</code> 全部发给 Worker！），<code>len(data)</code> 一旦超过 <code>1,048,572</code> 字节，<code>self.shm.buf[4:n+4] = data</code> 就会因为超出共享内存缓冲区长度而抛出 <code>ValueError</code>。</li>
+<li><strong>修复方案</strong>：短期在 <code>Sequence.__getstate__()</code> 中仅切片发送当前调度区间 <code>self.token_ids[start:end]</code>（并按 <code>max_num_batched_tokens</code> 动态计算 SHM 大小）；长期则效仿 vLLM V1 的持久化 <code>InputBatch</code> / <code>CachedRequestState</code> 设计——Worker 常驻请求状态，每步 IPC 仅传输增量 token diff。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 3（CUDA Graph 回放的静默精度污染诊断）：删掉 <code>slot_mapping.fill_(-1)</code> 和 <code>context_lens.zero_()</code> 会发生什么？</summary><div class="details-body"><p><strong>问题</strong>：阅读 <code>ModelRunner.run_model()</code>（<code>model_runner.py:200-212</code>）与 <code>store_kvcache_kernel</code>（<code>layers/attention.py:21-30</code>）。假设前一步 Decode 批次大小为 $B_1 = 30$（命中 <code>graph_bs = 32</code>），当前步为 $B_2 = 17$（同样命中 <code>graph_bs = 32</code>）。若注释掉以下两行，分别会引发什么故障？</p>
+<pre><code class="hljs language-python">graph_vars[<span class="hljs-string">&quot;slot_mapping&quot;</span>].fill_(-<span class="hljs-number">1</span>)   <span class="hljs-comment"># line 206</span>
+graph_vars[<span class="hljs-string">&quot;context_lens&quot;</span>].zero_()     <span class="hljs-comment"># line 208</span>
+</code></pre>
+<p><strong>源码级解答</strong>：</p>
+<ol>
+<li><strong>删掉 <code>slot_mapping.fill_(-1)</code> → 极其隐蔽的 KV Cache 静默破坏</strong>：
+<ul>
+<li>CUDA Graph 录制时绑定的静态输入长度固定为 <code>32</code>。当 $B_2 = 17$ 覆写 <code>slot_mapping[:17]</code> 后，索引 <code>[17:30]</code> 残留的是上一步 $B_1 = 30$ 中其他序列的<strong>合法物理 KV 槽位号</strong>！</li>
+<li>回放 Graph 时，Triton <code>store_kvcache_kernel[(32,)]</code> 启动 32 个线程块；索引 17–29 读取到的 <code>slot != -1</code>，于是绕过 <code>if slot == -1: return</code> 防护，把补齐槽位算出的垃圾 K/V 向量<strong>直接覆盖写入到其他正在运行序列的 KV Cache 中</strong>！程序完全不会崩溃，只会让线上其他用户的输出莫名其妙胡言乱语。</li>
+</ul>
+</li>
+<li><strong>删掉 <code>context_lens.zero_()</code> → 非法显存访问或带宽浪费</strong>：
+<ul>
+<li><code>context_lens[17:30]</code> 残留正长度，<code>flash_attn_with_kvcache</code> 会按 <code>block_tables[17:30]</code> 去读取历史 KV；若残留的 <code>block_tables</code> 中包含 <code>-1</code>（来自 <code>prepare_block_tables</code> 的填充值）或已被回收重分配的块，轻则白白消耗 GDDR6 带宽读取无用 KV，重则因越界索引 <code>-1</code> 直接触发 <code>CUDA error: an illegal memory access was encountered</code> 导致整个进程宕机。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 4（生产 RAG 负载下的 Roofline 瓶颈诊断与扩展优先级排序）</summary><div class="details-body"><p><strong>问题</strong>：假设你要将扩展后的 Nano-vLLM 部署在单卡 RTX 4070（8 GB，288 GB/s）上运行 Qwen3-0.6B，服务一个在线 RAG 场景：80% 请求共享同一段 2,048-token 的系统提示词与背景知识，平均输出 128 tokens，稳态并发 32 路，业务对 P99 TTFT 与 ITL 有严格 SLA。</p>
+<ol>
+<li>请对 <strong>Extension 2（混合批 Chunked Prefill）</strong>、<strong>Extension 3（$O(1)$ FreeQueue + 缓存指标）</strong>、<strong>Extension 4（FP8 W8A8 量化）</strong>、<strong>Extension 5（SSE 流式服务）</strong> 给出上线优先级排序。</li>
+<li>用 Roofline 公式定量证明：在该负载的 Decode 阶段，<strong>仅做 FP8 W8A8 权重量化</strong>为什么提速幅度远不如直觉中的 $2\times$？要想突破 Decode 吞吐瓶颈，下一步该量化什么？</li>
+</ol>
+<p><strong>源码与数学解答</strong>：</p>
+<ol>
+<li><strong>优先级排序</strong>：<strong>Extension 5（SSE 流式） ≈ Extension 2（混合批 Chunked Prefill） &gt; Extension 3（命中率监控 &amp; $O(1)$ 队列） &gt; Extension 4（FP8 W8A8）</strong>。
+<ul>
+<li>SSE 流式将用户感知延迟从整段生成耗时降至首个 token 的 TTFT；混合批 Chunked Prefill 避免 20% 未命中缓存的长 RAG 文档 Prefill 阻塞在线 32 路 Decode 的 ITL；命中率指标用于确认 80% 共享前缀确实按 <code>block_size=256</code> 对齐生效。</li>
+</ul>
+</li>
+<li><strong>FP8 W8A8 在大上下文并发 Decode 中收益受限的定量证明</strong>：
+<ul>
+<li>在 $B = 32$、平均上下文 $\bar{L}_{\text{ctx}} = 2{,}048 + 64 = 2{,}112$ 下，虽然 80% 的共享前缀在<strong>物理显存容量</strong>上只占一份（使 8 GB 显存能够装下 32 路并发），但标准 <code>flash_attn_with_kvcache</code> 在每个 Decode step 对批次内每条序列仍独立扫描其完整逻辑上下文 KV（除非引入 Cascade Attention / 共享前缀融合算子）。</li>
+<li>单步 KV Cache 逻辑读取量为 $V_{\text{KV}} = 32 \times 2{,}112 \times 112\,\text{KiB} \approx 7.57\,\text{GB/step}$，而 BF16 权重仅为 $V_W = 1.20\,\text{GB}$，仅占总访存量的 $\frac{1.20}{1.20 + 7.57} = 13.7\%$。</li>
+<li>即使 FP8 W8A8 将 $V_W$ 砍半至 $0.60\,\text{GB}$，单步总 HBM 访存量也仅从 $8.77\,\text{GB}$ 降至 $8.17\,\text{GB}$，理论 Decode 提速上限为：</li>
+</ul>
+</li>
+</ol>
+<p>\[
+\frac{V_W + V_{\text{KV}}}{\frac{1}{2}V_W + V_{\text{KV}}} - 1 = \frac{8.77}{8.17} - 1 \approx \mathbf{7.3\%}
+\]</p>
+<ul>
+<li><strong>真正突破瓶颈的方向</strong>：启用 <strong>FP8 KV Cache</strong>（将 <code>self.kv_cache</code> 从 BF16 量化为 <code>float8_e4m3fn</code>，直接把 $V_{\text{KV}}$ 砍半至 $3.78\,\text{GB}$，理论 Decode 提速近 $1.8\times$ 且翻倍显存并发容量）并结合 <strong>Cascade / Prefix-Shared Attention</strong> 复用 L2 Cache 中的共享前缀 KV！</li>
+</ul>
+</div></details>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <a class="pager-card pager-prev" href="../vllm-v1-production/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 8：跃迁至生产级 vLLM V1</span></a>
+    <div></div>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#part-a解剖-benchpy-与-roofline-硬件性能建模">Part A：解剖 bench.py 与 Roofline 硬件性能建模</a></li><li class="toc-h3"><a href="#step-1-逐行精读-benchpy基准到底测了什么">Step 1 逐行精读 bench.py：基准到底测了什么？</a></li><li class="toc-h3"><a href="#step-2-为什么-nano-vllm-能以-1434-toks-击败-vllm-的-1361-toks">Step 2 为什么 Nano-vLLM 能以 1,434 tok/s 击败 vLLM 的 1,361 tok/s？</a></li><li class="toc-h3"><a href="#step-3-roofline-理论推导qwen3-06b-rtx-4070-的带宽极限">Step 3 Roofline 理论推导：Qwen3-0.6B @ RTX 4070 的带宽极限</a></li><li class="toc-h2"><a href="#part-bnano-vllm-五大核心工程扩展实战蓝图">Part B：Nano-vLLM 五大核心工程扩展实战蓝图</a></li><li class="toc-h3"><a href="#extension-1-扩展-top-k-top-pnucleus采样与-greedy-支持">Extension 1 扩展 Top-k / Top-p（Nucleus）采样与 Greedy 支持</a></li><li class="toc-h3"><a href="#extension-2-升级为全统一混合批-chunked-prefill消除-itl-队头阻塞">Extension 2 升级为全统一混合批 Chunked Prefill（消除 ITL 队头阻塞）</a></li><li class="toc-h3"><a href="#extension-3-修复-blockmanager-的-on-dequeremove-并加入-prefix-cache-命中率指标">Extension 3 修复 BlockManager 的 $O(N)$ deque.remove() 并加入 Prefix Cache 命中率指标</a></li><li class="toc-h3"><a href="#extension-4-为-linearbase-与-loaderpy-扩展-fp8w8a8与-w4a16-量化">Extension 4 为 LinearBase 与 loader.py 扩展 FP8（W8A8）与 W4A16 量化</a></li><li class="toc-h3"><a href="#extension-5-构建-openai-兼容的流式-http-服务fastapi-asyncio">Extension 5 构建 OpenAI 兼容的流式 HTTP 服务（FastAPI + asyncio）</a></li><li class="toc-h2"><a href="#capstone全栈架构与源码排障综合思考题">Capstone：全栈架构与源码排障综合思考题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

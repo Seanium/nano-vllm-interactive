@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Continuous Batching 调度器与抢占恢复（Preemption） | Nano-vLLM 交互精学指南</title>
+  <meta name="description" content="scheduler.py Prefill 优先与 Token 预算 + vLLM V1 Unified Chunked Prefill" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('nanovllm-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">Nano-vLLM → vLLM V1</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
+<a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
+<div class="sidebar-group-title">显存与调度核心</div>
+<a class="nav-link" href="../block-manager-prefix-cache/"><span class="nav-part">P2</span><span>BlockManager 与前缀缓存</span></a>
+<a class="nav-link active" href="../scheduler-batching/"><span class="nav-part">P3</span><span>Continuous Batching 调度</span></a>
+<div class="sidebar-group-title">执行器与算子内核</div>
+<a class="nav-link" href="../model-runner-ipc/"><span class="nav-part">P4</span><span>ModelRunner 与共享内存 IPC</span></a>
+<a class="nav-link" href="../attention-triton-kv/"><span class="nav-part">P5</span><span>Attention 与 Triton KV</span></a>
+<a class="nav-link" href="../cuda-graph-capture/"><span class="nav-part">P6</span><span>CUDA Graph 捕获与回放</span></a>
+<div class="sidebar-group-title">模型层与生产演进</div>
+<a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
+<a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
+<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 3</span>
+            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
+          </div>
+          <h1>Continuous Batching 调度器与抢占恢复（Preemption）</h1>
+          <p class="chapter-subtitle">scheduler.py Prefill 优先与 Token 预算 + vLLM V1 Unified Chunked Prefill</p>
+        </header>
+        <div class="chapter-body"><p>如果说 <code>BlockManager</code> 是推理引擎的<strong>页式显存管理单元（MMU）</strong>，那么 <code>Scheduler</code> 就是它的<strong>进程调度器（OS Scheduler）</strong>：在每一个推理步（step）开始前，它必须在有限的 <strong>KV 物理块配额</strong>、<strong>单步计算 Token 预算</strong>与<strong>最大并发序列槽位</strong>三维约束下，决定本步将哪些请求打包送入 GPU、如何处理长提示词分块，以及在显存耗尽时牺牲哪一条请求来避免死锁。</p>
+<div class="guide-hero-grid"><div class="guide-card accent-blue"><div class="guide-card-title">1. 双队列状态机</div>
+<p>剖析 <code>waiting</code> / <code>running</code> 双 <code>deque</code>、三维预算约束与 <code>SequenceStatus</code> 流转，理解为什么传统静态批处理（Static Batching）必然浪费 GPU 算力。</p>
+</div>
+<div class="guide-card accent-green"><div class="guide-card-title">2. Prefill 优先与首序列分块</div>
+<p>逐行拆解 <code>scheduler.py</code> 前 55 行：前缀缓存探测、<code>max_num_batched_tokens</code> 预算控制、首序列 Chunked Prefill 防止活锁，以及严格的 P/D 分离返回。</p>
+</div>
+<div class="guide-card accent-amber"><div class="guide-card-title">3. Decode 推进与 LIFO 抢占</div>
+<p>精读 <code>while ... else</code> 抢占闭环、<code>preempt()</code> 重算回退与 <code>extendleft(reversed(...))</code> 队列保序，配合交互式调度器模拟器验证边界条件。</p>
+</div>
+<div class="guide-card accent-red"><div class="guide-card-title">4. vLLM V1 统一混批与异步重叠</div>
+<p>直通 <code>vllm/v1/core/sched/scheduler.py</code> 与 <code>async_scheduler.py</code>：彻底消除二元 <code>is_prefill</code> 标志、RUNNING 优先的统一 Chunked Prefill，以及占位符驱动的 CPU/GPU 流水线重叠。</p>
+</div></div>
+<hr>
+<h2 id="step-1-从-static-batching-到-continuous-batching队列与约束建模"><span class="step-badge">Step 1</span> 从 Static Batching 到 Continuous Batching：队列与约束建模</h2>
+<p>在离线批处理框架（Static Batching）中，一个 batch 里的 $B$ 条请求必须同时进入 GPU，并等待<strong>输出最长的那条请求</strong>生成 <code>EOS</code> 后，整批才能退出。设第 $i$ 条请求的输出长度为 $L_i$，则该批次因短序列空等产生的解码槽位浪费率为：</p>
+<p>\[
+\eta_{\text{waste}} = 1 - \frac{\sum_{i=1}^{B} L_i}{B \cdot \max_{1 \le i \le B} L_i}
+\]</p>
+<p>当请求长度服从长尾分布（例如 15 条请求输出 64 tokens，1 条请求输出 2048 tokens）时，Static Batching 的有效算力与显存带宽利用率会暴跌至不足 $10\%$。<strong>Continuous Batching（Iteration-Level Scheduling）</strong> 将调度粒度从“请求级”下沉到“单次前向迭代（Step）级”：每完成一步前向采样，已触发终止条件的序列立即释放其 KV 块并退出 <code>running</code>，空闲出的并发槽位与显存块在下一步立刻分配给 <code>waiting</code> 队列中的新请求。</p>
+<p>打开 <code>upstream/nanovllm/engine/scheduler.py</code>，整个调度器只有 <strong>92 行</strong>，先看它的初始化与外部入口（第 1–24 行）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> collections <span class="hljs-keyword">import</span> deque
+
+<span class="hljs-keyword">from</span> nanovllm.config <span class="hljs-keyword">import</span> Config
+<span class="hljs-keyword">from</span> nanovllm.engine.sequence <span class="hljs-keyword">import</span> <span class="hljs-type">Sequence</span>, SequenceStatus
+<span class="hljs-keyword">from</span> nanovllm.engine.block_manager <span class="hljs-keyword">import</span> BlockManager
+
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Scheduler</span>:
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, config: Config</span>):
+        <span class="hljs-variable language_">self</span>.max_num_seqs = config.max_num_seqs
+        <span class="hljs-variable language_">self</span>.max_num_batched_tokens = config.max_num_batched_tokens
+        <span class="hljs-variable language_">self</span>.eos = config.eos
+        <span class="hljs-variable language_">self</span>.block_size = config.kvcache_block_size
+        <span class="hljs-variable language_">self</span>.block_manager = BlockManager(config.num_kvcache_blocks, config.kvcache_block_size)
+        <span class="hljs-variable language_">self</span>.waiting: deque[<span class="hljs-type">Sequence</span>] = deque()
+        <span class="hljs-variable language_">self</span>.running: deque[<span class="hljs-type">Sequence</span>] = deque()
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">is_finished</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">return</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.waiting <span class="hljs-keyword">and</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.running
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">add</span>(<span class="hljs-params">self, seq: <span class="hljs-type">Sequence</span></span>):
+        <span class="hljs-variable language_">self</span>.waiting.append(seq)
+</code></pre>
+<div class="intuition-box"><div class="box-label">数据结构与三维硬约束</div>
+<ul>
+<li><strong>双端队列 <code>deque</code> 而非 <code>list</code></strong>：<code>waiting</code> 与 <code>running</code> 都需要 $O(1)$ 的头部出队（<code>popleft</code>）、尾部入队（<code>append</code>）、尾部抢占（<code>pop</code>）以及头部优先重插（<code>appendleft</code> / <code>extendleft</code>）。如果换成 Python <code>list</code>，每次 <code>pop(0)</code> 或 <code>insert(0, x)</code> 都会触发 $O(N)$ 数组搬移。</li>
+<li><strong>约束 1 — 并发序列上限 <code>max_num_seqs</code></strong>（默认 <code>512</code>）：限制单步最大批大小，同时决定 <code>ModelRunner.capture_cudagraph()</code> 捕获静态图时的最大 batch 维度（<code>min(max_num_seqs, 512)</code>）。</li>
+<li><strong>约束 2 — 单步 Token 预算 <code>max_num_batched_tokens</code></strong>（默认 <code>16384</code>）：限制单次前向传播送入 GPU 的总 token 数，用于封顶 Prefill 阶段中间激活显存峰值与单步计算延迟。</li>
+<li><strong>约束 3 — 物理块配额 <code>block_manager</code></strong>：由 <code>ModelRunner.allocate_kv_cache()</code> 显存探测结果决定总块数 <code>num_kvcache_blocks</code>，每块固定容纳 <code>block_size = 256</code> 个 token。</li>
+</ul>
+</div>
+<hr>
+<h2 id="step-2-schedule-phase-1prefill-优先前缀感知预算与首序列分块"><span class="step-badge">Step 2</span> <code>schedule()</code> Phase 1：Prefill 优先、前缀感知预算与首序列分块</h2>
+<p>在 <code>LLMEngine.step()</code> 中，每一轮迭代固定执行“调度 → 模型前向与采样 → 后处理”三步：</p>
+<pre><code class="hljs language-python">seqs, is_prefill = <span class="hljs-variable language_">self</span>.scheduler.schedule()
+token_ids = <span class="hljs-variable language_">self</span>.model_runner.call(<span class="hljs-string">&quot;run&quot;</span>, seqs, is_prefill)
+<span class="hljs-variable language_">self</span>.scheduler.postprocess(seqs, token_ids, is_prefill)
+</code></pre>
+<p>调度器 <code>schedule()</code> 返回二元组 <code>(scheduled_seqs, is_prefill)</code>。先看它的前半段——<strong>Prefill 准入循环</strong>（第 25–55 行）：</p>
+<pre><code class="hljs language-python">    <span class="hljs-keyword">def</span> <span class="hljs-title function_">schedule</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">tuple</span>[<span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>], <span class="hljs-built_in">bool</span>]:
+        scheduled_seqs = []
+        num_batched_tokens = <span class="hljs-number">0</span>
+
+        <span class="hljs-comment"># prefill</span>
+        <span class="hljs-keyword">while</span> <span class="hljs-variable language_">self</span>.waiting <span class="hljs-keyword">and</span> <span class="hljs-built_in">len</span>(scheduled_seqs) &lt; <span class="hljs-variable language_">self</span>.max_num_seqs:
+            seq = <span class="hljs-variable language_">self</span>.waiting[<span class="hljs-number">0</span>]
+            remaining = <span class="hljs-variable language_">self</span>.max_num_batched_tokens - num_batched_tokens
+            <span class="hljs-keyword">if</span> remaining == <span class="hljs-number">0</span>:
+                <span class="hljs-keyword">break</span>
+            <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> seq.block_table:
+                num_cached_blocks = <span class="hljs-variable language_">self</span>.block_manager.can_allocate(seq)
+                <span class="hljs-keyword">if</span> num_cached_blocks == -<span class="hljs-number">1</span>:
+                    <span class="hljs-keyword">break</span>
+                num_tokens = seq.num_tokens - num_cached_blocks * <span class="hljs-variable language_">self</span>.block_size
+            <span class="hljs-keyword">else</span>:
+                num_tokens = seq.num_tokens - seq.num_cached_tokens
+            <span class="hljs-keyword">if</span> remaining &lt; num_tokens <span class="hljs-keyword">and</span> scheduled_seqs:  <span class="hljs-comment"># only allow chunked prefill for the first seq</span>
+                <span class="hljs-keyword">break</span>
+            <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> seq.block_table:
+                <span class="hljs-variable language_">self</span>.block_manager.allocate(seq, num_cached_blocks)
+            seq.num_scheduled_tokens = <span class="hljs-built_in">min</span>(num_tokens, remaining)
+            num_batched_tokens += seq.num_scheduled_tokens
+            <span class="hljs-keyword">if</span> seq.num_cached_tokens + seq.num_scheduled_tokens == seq.num_tokens:
+                seq.status = SequenceStatus.RUNNING
+                <span class="hljs-variable language_">self</span>.waiting.popleft()
+                <span class="hljs-variable language_">self</span>.running.append(seq)
+            scheduled_seqs.append(seq)
+
+        <span class="hljs-keyword">if</span> scheduled_seqs:
+            <span class="hljs-keyword">return</span> scheduled_seqs, <span class="hljs-literal">True</span>
+</code></pre>
+<p>这段 30 行代码浓缩了四个极易踩坑的调度语义，我们逐行拆解：</p>
+<h3 id="1-前缀缓存感知的未计算-token-核算第-3541-行">1. 前缀缓存感知的未计算 Token 核算（第 35–41 行）</h3>
+<p>当队首序列 <code>seq = self.waiting[0]</code> 尚未分配物理页表（<code>not seq.block_table</code>）时，调度器先调用 <code>self.block_manager.can_allocate(seq)</code>。该函数会沿链式 <code>xxhash</code> 探测可复用的满块前缀数 <code>num_cached_blocks</code>，并检查剩余空闲块 <code>len(self.free_block_ids)</code> 是否足够覆盖未命中的新块：</p>
+<ul>
+<li>若物理块不足，返回 <code>-1</code>，直接 <code>break</code> 停止继续扫描 <code>waiting</code>（严格保持 FCFS 队首顺序，避免小请求无限插队饿死大请求）。</li>
+<li>若物理块充足，<strong>真正需要 GPU 计算的 token 数</strong>是：</li>
+</ul>
+<p>\[
+\text{num\_tokens} = L_{\text{seq}} - N_{\text{cached\_blocks}} \cdot B_{\text{block}}
+\]</p>
+<div class="intuition-box"><div class="box-label">工程细节：为什么不能直接用 `len(seq)` 做预算检查？</div>
+<p>在早期简化版的 Nano-vLLM 中，曾出现过先用 <code>num_batched_tokens + len(seq) &lt;= max_num_batched_tokens</code> 检查预算、在 <code>allocate(seq)</code> 之后再执行 <code>num_batched_tokens += len(seq) - seq.num_cached_tokens</code> 的写法。这种写法的微妙偏差在于：</p>
+<ol>
+<li><strong>检查阶段过于保守</strong>：若一条长度 10,000 tokens 的请求有 8,192 tokens 命中了前缀缓存（实际仅需算 1,808 tokens），但 <code>remaining</code> 只有 4,096，按 <code>len(seq)</code> 判错会将其误拒到下一步；</li>
+<li><strong>累加阶段才扣除缓存</strong>：<code>allocate(seq)</code> 写入 <code>seq.num_cached_tokens</code> 后再扣除，导致“准入判断口径”与“实际预算扣减口径”不一致。</li>
+</ol>
+<p>当前上游实现通过让 <code>can_allocate(seq)</code> 直接返回 <code>num_cached_blocks</code>，在分配前就算出精确的未缓存长度 <code>num_tokens</code>，彻底消除了上述口径偏差；而当 <code>seq.block_table</code> 已非空（说明它是一个正在继续执行分块 Prefill 的序列）时，直接走 <code>else</code> 分支用 <code>seq.num_tokens - seq.num_cached_tokens</code> 计算剩余未计算量。</p>
+</div>
+<h3 id="2-为什么只允许第一个序列触发分块第-4243-行">2. 为什么只允许“第一个序列”触发分块（第 42–43 行）？</h3>
+<p>看第 42 行的注释：<code>if remaining &lt; num_tokens and scheduled_seqs:  # only allow chunked prefill for the first seq</code>。</p>
+<ul>
+<li><strong>当 <code>scheduled_seqs</code> 为空时</strong>（本步的第一个等待请求）：即使 <code>num_tokens &gt; remaining</code>（例如一条 32K prompt 超过 <code>max_num_batched_tokens = 16384</code>），也<strong>必须</strong>放行并截断为 <code>seq.num_scheduled_tokens = min(num_tokens, remaining)</code>。如果不允许首序列分块，超长请求将永远无法通过预算检查，整个队列陷入<strong>活锁（Livelock）</strong>。</li>
+<li><strong>当 <code>scheduled_seqs</code> 非空时</strong>：如果队列中第二条请求的未缓存长度大于剩余预算 <code>remaining</code>，调度器选择直接 <code>break</code>，留到下一步再整条计算。这样保证 <code>waiting</code> 队列里<strong>至多只有队首一条序列</strong>处于“已分配 <code>block_table</code> 但尚未完成 Prefill”的中间态，极大简化了 <code>waiting</code> 状态管理与页表回收逻辑。</li>
+</ul>
+<h3 id="3-全量预分配页表-vs-延迟入队-running第-4452-行">3. 全量预分配页表 vs 延迟入队 <code>running</code>（第 44–52 行）</h3>
+<p>注意一个关键设计取舍：</p>
+<ul>
+<li><strong>首次分块即分配完整页表</strong>：第 44–45 行 <code>self.block_manager.allocate(seq, num_cached_blocks)</code> 会一次性为 <code>seq.num_blocks</code> 分配好所有物理块。这避免了分块 Prefill 中途因块耗尽而被迫半途抢占，但代价是在前几个 chunk 期间会提前占住尚未写入数据的尾块。</li>
+<li><strong>仅在最后一个 chunk 才迁出 <code>waiting</code></strong>：只有当 <code>seq.num_cached_tokens + seq.num_scheduled_tokens == seq.num_tokens</code> 成立时，调度器才会把 <code>seq.status</code> 置为 <code>RUNNING</code>，执行 <code>self.waiting.popleft()</code> 并移入 <code>self.running</code>。如果还有后续 chunk 未算完，<code>seq</code> 继续留在 <code>self.waiting[0]</code>，在下一轮 <code>schedule()</code> 开始时由于 <code>remaining</code> 已被本步打满（<code>remaining == 0</code> 触发 <code>break</code> 退出本步循环），下一步仍会第一时间继续调度它的下一块！</li>
+</ul>
+<h3 id="4-严格-prefill-decode-分离第-5455-行">4. 严格 Prefill-Decode 分离（第 54–55 行）</h3>
+<p>只要本步准入了<strong>哪怕一条</strong> Prefill 请求（<code>if scheduled_seqs:</code>），<code>schedule()</code> 立刻返回 <code>(scheduled_seqs, True)</code>，<strong>本步完全不推进 <code>running</code> 队列中的 Decode 请求</strong>。这种策略称为 <strong>Prefill-First 严格分离调度</strong>：实现极其简洁（<code>ModelRunner</code> 只需两套完全独立的入口 <code>prepare_prefill</code> 与 <code>prepare_decode</code>，后者可直接走静态 CUDA Graph），但我们稍后会在 Step 5 中量化它带来的 Decode 延迟抖动代价。</p>
+<hr>
+<h2 id="step-3-schedule-phase-2decode-推进lifo-抢占与保序归还"><span class="step-badge">Step 3</span> <code>schedule()</code> Phase 2：Decode 推进、LIFO 抢占与保序归还</h2>
+<p>只有当 <code>waiting</code> 为空，或队首请求因物理块不足（<code>can_allocate(seq) == -1</code>）无法准入 Prefill 时，执行流才会落入第 57–79 行的 <strong>Decode 阶段</strong>与 <code>preempt()</code>：</p>
+<pre><code class="hljs language-python">        <span class="hljs-comment"># decode</span>
+        <span class="hljs-keyword">while</span> <span class="hljs-variable language_">self</span>.running <span class="hljs-keyword">and</span> <span class="hljs-built_in">len</span>(scheduled_seqs) &lt; <span class="hljs-variable language_">self</span>.max_num_seqs:
+            seq = <span class="hljs-variable language_">self</span>.running.popleft()
+            <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.block_manager.can_append(seq):
+                <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.running:
+                    <span class="hljs-variable language_">self</span>.preempt(<span class="hljs-variable language_">self</span>.running.pop())
+                <span class="hljs-keyword">else</span>:
+                    <span class="hljs-variable language_">self</span>.preempt(seq)
+                    <span class="hljs-keyword">break</span>
+            <span class="hljs-keyword">else</span>:
+                seq.num_scheduled_tokens = <span class="hljs-number">1</span>
+                seq.is_prefill = <span class="hljs-literal">False</span>
+                <span class="hljs-variable language_">self</span>.block_manager.may_append(seq)
+                scheduled_seqs.append(seq)
+        <span class="hljs-keyword">assert</span> scheduled_seqs
+        <span class="hljs-variable language_">self</span>.running.extendleft(<span class="hljs-built_in">reversed</span>(scheduled_seqs))
+        <span class="hljs-keyword">return</span> scheduled_seqs, <span class="hljs-literal">False</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">preempt</span>(<span class="hljs-params">self, seq: <span class="hljs-type">Sequence</span></span>):
+        seq.status = SequenceStatus.WAITING
+        seq.is_prefill = <span class="hljs-literal">True</span>
+        <span class="hljs-variable language_">self</span>.block_manager.deallocate(seq)
+        <span class="hljs-variable language_">self</span>.waiting.appendleft(seq)
+</code></pre>
+<p>这段 23 行代码是整个引擎应对<strong>显存超卖死锁</strong>的免疫系统。以下四个细节缺一不可：</p>
+<ol>
+<li><strong>为什么 Decode 阶段会显存不足？</strong>
+每个正在生成的序列在每一步都会新产生 1 个 token。在 <code>BlockManager.can_append(seq)</code> 中，只有当 <code>len(seq) % self.block_size == 1</code>（即旧尾块刚满，新 token 恰好跨入新块边界）时，才要求 <code>len(self.free_block_ids) &gt;= 1</code>。由于多条序列同时增长，可能在本步突然出现多条序列同时跨块而 <code>free_block_ids</code> 耗尽。</li>
+<li><strong>为什么采用 LIFO 抢占（<code>self.running.pop()</code>）而非 FIFO？</strong>
+<code>running</code> 队列头部是最早进入、通常已生成较多 token、离结束最近的序列；尾部是最新加入、已付出计算沉没成本最少的序列。当 <code>seq</code> 无法追加新块时，循环执行 <code>self.preempt(self.running.pop())</code>——<strong>从队尾逐个牺牲最新请求</strong>，立刻将其占用的物理块归还 <code>free_block_ids</code>，集中资源让队首的老请求尽快跑到 <code>EOS</code> 并释放大批物理块，避免全体请求在显存天花板下互相锁死（Thrashing）。</li>
+<li><strong>Python <code>while ... else</code> 的精妙语义</strong>：
+在 Python 中，<code>while</code> 的 <code>else</code> 分支<strong>仅在循环条件正常变为 <code>False</code>（没有被 <code>break</code> 中断）时执行</strong>。
+<ul>
+<li>若通过驱逐队尾请求凑够了空闲块，<code>can_append(seq)</code> 变为 <code>True</code>，循环正常退出并进入 <code>else:</code>：设置 <code>seq.num_scheduled_tokens = 1</code>、<code>seq.is_prefill = False</code>，调用 <code>may_append(seq)</code> 正式分配新块，加入 <code>scheduled_seqs</code>。</li>
+<li>若 <code>self.running</code> 已被掏空仍无法满足 <code>seq</code>，则不得不走 <code>else: self.preempt(seq); break</code> 牺牲 <code>seq</code> 自身，跳过 <code>while-else</code> 块。注意第 71 行紧接着有 <code>assert scheduled_seqs</code>：如果连单条请求都塞不进整个 KV 池（即 <code>num_kvcache_blocks &lt; ceil(max_model_len / block_size)</code>），系统会在配置校验或此处直接暴露不可行状态。</li>
+</ul>
+</li>
+<li><strong>队列保序 <code>extendleft(reversed(scheduled_seqs))</code></strong>：
+Decode 循环通过 <code>popleft()</code> 按顺序取出 <code>[s0, s1, s2]</code>。若直接 <code>extendleft([s0, s1, s2])</code>，<code>deque</code> 会依次把 <code>s0</code>、<code>s1</code>、<code>s2</code> 压到左端，导致顺序反转为 <code>[s2, s1, s0, ...]</code>——这会破坏 FCFS 语义，使最老的请求被移到后面、更容易在下一次抢占中被误杀！先 <code>reversed()</code> 再 <code>extendleft()</code> 才能无损还原 <code>[s0, s1, s2, ...]</code>。</li>
+</ol>
+<div class="intuition-box"><div class="box-label">深挖 `preempt()` 中的隐藏关键行：`seq.is_prefill = True`</div>
+<p>如果不写第 77 行的 <code>seq.is_prefill = True</code> 会发生什么严重 Bug？查看 <code>upstream/nanovllm/engine/sequence.py</code> 第 72–74 行的序列化钩子（用于多卡 Tensor Parallel 的共享内存 IPC）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">__getstate__</span>(<span class="hljs-params">self</span>):
+    last_state = <span class="hljs-variable language_">self</span>.last_token <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.is_prefill <span class="hljs-keyword">else</span> <span class="hljs-variable language_">self</span>.token_ids
+    <span class="hljs-keyword">return</span> (<span class="hljs-variable language_">self</span>.num_tokens, <span class="hljs-variable language_">self</span>.num_prompt_tokens, <span class="hljs-variable language_">self</span>.num_cached_tokens, <span class="hljs-variable language_">self</span>.num_scheduled_tokens, <span class="hljs-variable language_">self</span>.block_table, last_state)
+</code></pre>
+<p>在 Decode 阶段，为节省 IPC 带宽，<code>__getstate__</code> 只传输 1 个整型 <code>self.last_token</code>。一旦请求被抢占并释放了全部 KV 块，它重回 <code>waiting</code> 队首（<code>waiting.appendleft(seq)</code> 避免饥饿）后需要<strong>把 prompt 加上已生成的 completion token 整体重算（Recompute）</strong>。如果忘记把 <code>is_prefill</code> 复位为 <code>True</code>，TP 从进程（rank &gt; 0）反序列化时只能收到一个标量 <code>last_token</code>，<code>prepare_prefill</code> 切片 <code>seq[start:end]</code> 会立刻抛出 <code>IndexError</code>！</p>
+</div>
+<p>下面通过交互式调度器模拟器，动态调整等待请求数、单请求未缓存长度、<code>max_num_batched_tokens</code> 与空闲块数，直观观察 Prefill 独占准入边界与 Decode 抢占触发条件：</p>
+<div class="interactive-widget" data-widget="nv-scheduler-sim"></div>
+<hr>
+<h2 id="step-4-postprocess哈希落盘顺序中间分块丢弃与终结清理"><span class="step-badge">Step 4</span> <code>postprocess()</code>：哈希落盘顺序、中间分块丢弃与终结清理</h2>
+<p>当 <code>ModelRunner.run(seqs, is_prefill)</code> 完成前向与采样并返回 <code>token_ids</code> 后，<code>LLMEngine.step()</code> 调用 <code>scheduler.postprocess(seqs, token_ids, is_prefill)</code>（第 81–92 行）：</p>
+<pre><code class="hljs language-python">    <span class="hljs-keyword">def</span> <span class="hljs-title function_">postprocess</span>(<span class="hljs-params">self, seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>], token_ids: <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>], is_prefill: <span class="hljs-built_in">bool</span></span>):
+        <span class="hljs-keyword">for</span> seq, token_id <span class="hljs-keyword">in</span> <span class="hljs-built_in">zip</span>(seqs, token_ids):
+            <span class="hljs-variable language_">self</span>.block_manager.hash_blocks(seq)
+            seq.num_cached_tokens += seq.num_scheduled_tokens
+            seq.num_scheduled_tokens = <span class="hljs-number">0</span>
+            <span class="hljs-keyword">if</span> is_prefill <span class="hljs-keyword">and</span> seq.num_cached_tokens &lt; seq.num_tokens:
+                <span class="hljs-keyword">continue</span>
+            seq.append_token(token_id)
+            <span class="hljs-keyword">if</span> (<span class="hljs-keyword">not</span> seq.ignore_eos <span class="hljs-keyword">and</span> token_id == <span class="hljs-variable language_">self</span>.eos) <span class="hljs-keyword">or</span> seq.num_completion_tokens == seq.max_tokens:
+                seq.status = SequenceStatus.FINISHED
+                <span class="hljs-variable language_">self</span>.block_manager.deallocate(seq)
+                <span class="hljs-variable language_">self</span>.running.remove(seq)
+</code></pre>
+<p>这 12 行代码包含三条必须严格维护的不变量（Invariants）：</p>
+<ol>
+<li><strong><code>hash_blocks(seq)</code> 必须在更新 <code>num_cached_tokens</code> 之前调用</strong>（第 83–84 行）：
+查看 <code>block_manager.py</code> 第 110–113 行可知，<code>hash_blocks(seq)</code> 通过 <code>start = seq.num_cached_tokens // block_size</code> 与 <code>end = (seq.num_cached_tokens + seq.num_scheduled_tokens) // block_size</code> 界定本步刚填满的完整块区间 <code>[start, end)</code>，并为它们写入链式 <code>xxhash</code> 与 <code>hash_to_block_id</code> 索引。若把第 83、84 行顺序调换，由于此时 <code>num_scheduled_tokens</code> 还未清零，或者清零后 <code>start == end</code>，将导致新填满的块永远无法进入前缀缓存或越界索引 <code>seq.block_table</code>！</li>
+<li><strong>丢弃非末尾分块的采样结果</strong>（第 86–87 行）：
+当一条超长 prompt 处于 Chunked Prefill 的前几个 chunk 时，<code>ModelRunner</code> 仍会对每个序列最后一个 hidden state 采样并返回一个 <code>token_id</code>。此时 <code>seq.num_cached_tokens &lt; seq.num_tokens</code>，说明整条 prompt 还没看完，采样出的 token 只是基于不完整前缀的无效预测，必须 <code>continue</code> 丢弃，不能调用 <code>seq.append_token(token_id)</code>。</li>
+<li><strong>终止条件与资源回收</strong>（第 88–92 行）：
+<ul>
+<li>正常完成 Prefill（最后一个 chunk）或 Decode 一步后，调用 <code>seq.append_token(token_id)</code>，将新 token 追加进 <code>token_ids</code>、更新 <code>last_token</code> 并使 <code>num_tokens += 1</code>。</li>
+<li>满足 <code>(not seq.ignore_eos and token_id == self.eos)</code> 或 <code>seq.num_completion_tokens == seq.max_tokens</code> 时，标记 <code>FINISHED</code>，释放 KV 块（引用计数递减至 0 后回收到 <code>free_block_ids</code> 尾部，且保留 <code>hash</code> 以供后续请求前缀缓存命中），并从 <code>self.running</code> 中移除。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="step-5-系统建模与数学分析hol-阻塞重算-vs-换出显存封顶"><span class="step-badge">Step 5</span> 系统建模与数学分析：HoL 阻塞、重算 vs 换出、显存封顶</h2>
+<p>理解了 92 行源码后，我们从系统性能建模角度回答三个核心架构问题。</p>
+<h3 id="1-严格-prefill-first-为什么会制造-decode-itl-毛刺head-of-line-blocking">1. 严格 Prefill-First 为什么会制造 Decode ITL 毛刺（Head-of-Line Blocking）？</h3>
+<p>在线服务有两个核心延迟 SLA：<strong>TTFT（Time To First Token）</strong> 取决于 Prefill 排队与计算时间；<strong>ITL / TPOT（Inter-Token Latency）</strong> 取决于相邻两次 Decode 步骤的间隔。</p>
+<p>在 Nano-vLLM 严格 P/D 分离的策略下，假设当前有 $B_d$ 条正在稳定生成的 Decode 请求（单步 Decode 耗时约 $t_{\text{dec}} \approx 15\text{ ms}$）。突然到达一批共 $T_p = 16384$ tokens 的 Prefill 请求，记单步满预算 Prefill 耗时为 $t_{\text{prefill}}(T_p)$（例如在 7B–8B 模型单卡 H100/A100 上可达 $150\text{–}400\text{ ms}$）。因为 <code>schedule()</code> 总是先耗尽 <code>waiting</code> 并立即返回 <code>(scheduled_seqs, True)</code>，所有正在生成的 Decode 请求会被强制挂起，直到 Prefill 队列清空或显存打满为止：</p>
+<p>\[
+\text{ITL}_{\text{spike}} = t_{\text{dec}} + \sum_{k=1}^{K_{\text{prefill}}} t_{\text{prefill}}(T_p^{(k)})
+\]</p>
+<p>即便单次 Prefill 仅消耗 1 步，Decode 用户的瞬时 ITL 也会从 $15\text{ ms}$ 骤增 10–25 倍；若新请求连续涌入且显存充裕，更会出现严重的<strong>队头阻塞（Head-of-Line Blocking）</strong>，导致 P99 ITL 彻底失控。</p>
+<h3 id="2-抢占恢复的数学权衡recompute重算vs-swapcpu-换出">2. 抢占恢复的数学权衡：Recompute（重算）vs Swap（CPU 换出）</h3>
+<p>当发生抢占时，系统有两种恢复策略：Nano-vLLM 与 vLLM V1 均默认采用 <strong>Recompute（丢弃物理块，恢复时当新 Prefill 重算）</strong>，而早期 vLLM V0 还提供 <strong>Swap（通过 PCIe 将 KV 块拷贝到 Host DRAM，恢复时拷回）</strong>。用硬件带宽与算力建模对比两者的时间开销：</p>
+<div class="formula-card"><div class="box-label">Recompute vs Swap 耗时推导（单条长度为 $S$ 的被抢占序列）</div>
+<p>设模型有 $L$ 层、总参数量 $P$（近似满足单 token 前向计算量 $2P$ FLOPs，忽略短序列下 $O(S^2)$ 注意力项）、每层 KV 头数为 $H_{kv}$、头维度 $d$、元素字节数为 $b$（BF16 取 $b=2$）。</p>
+<ol>
+<li><strong>Swap 往返时间（GPU HBM $\leftrightarrow$ CPU DRAM）</strong>：需要经 PCIe 拷出再拷入 $2$ 次，总 KV 数据量为 $M_{\text{KV}}(S) = 2 \cdot L \cdot H_{kv} \cdot d \cdot b \cdot S$ 字节。设有效 PCIe 带宽为 $\text{BW}_{\text{PCIe}}$，则：</li>
+</ol>
+<p>\[
+T_{\text{swap}}(S) = \frac{2 \cdot M_{\text{KV}}(S)}{\text{BW}_{\text{PCIe}}} = \frac{4 L H_{kv} d b \cdot S}{\text{BW}_{\text{PCIe}}}
+\]</p>
+<ol start="2">
+<li><strong>Recompute 重算时间（GPU Tensor Core Prefill）</strong>：将 $S$ 个 token 作为整段 Prefill 重算，在计算受限区有效算力为 $F_{\text{GPU}}$，额外加上一次权重读取开销，其随 $S$ 增长的线性斜率为：</li>
+</ol>
+<p>\[
+T_{\text{recomp}}(S) \approx \frac{2 P \cdot S + 4 L H_q d \cdot S^2}{F_{\text{GPU}}}
+\]</p>
+<p>以 <strong>Qwen3-8B / Llama-3-8B（GQA 压缩，$L=32, H_{kv}=8, d=128, b=2, P=8\times 10^9$）运行在单卡 A100-80G / PCIe Gen4（$F_{\text{GPU}} \approx 200\text{ TFLOPS}$, $\text{BW}_{\text{PCIe}} \approx 25\text{ GB/s}$）</strong> 为例，代入计算每 1000 tokens 的开销：</p>
+<ul>
+<li><strong>Swap 往返</strong>：$M_{\text{KV}}(1000) = 2 \times 32 \times 8 \times 128 \times 2 \times 1000 \approx 131\text{ MB}$，往返 $262\text{ MB} \implies T_{\text{swap}} \approx 10.5\text{ ms}$，且必须额外占用 Host 锁页内存并维护复杂的跨设备页表与同步流。</li>
+<li><strong>Recompute</strong>：$2 \times 8 \times 10^9 \times 1000 / (2 \times 10^{14}) = 80\text{ ms}$——看似比 Swap 慢，但在现代推理引擎中，<strong>Recompute 有三大压倒性优势</strong>：
+<ol>
+<li><strong>前缀缓存二次挽救</strong>：<code>deallocate()</code> 释放块时仅将块放回 <code>free_block_ids</code> 尾部而保留哈希映射；只要恢复前这些块未被覆写，前缀缓存命中可以直接跳过绝大部分重算！</li>
+<li><strong>MLA / 高倍 GQA 趋势下 KV 虽小，但重算可与正常 Decode 混批（Chunked Prefill）</strong>，几乎不占用额外 PCIe 通道与 Host 内存配额；</li>
+<li><strong>极简状态机</strong>：无需维护 CPU BlockAllocator、GPU$\leftrightarrow$CPU 异步拷贝栅栏（fence）与换入换出死锁检测——这也是 vLLM V1 最终完全移除 CPU Swap、统一采用 Recompute 的核心原因。</li>
+</ol>
+</li>
+</ul>
+</div>
+<h3 id="3-maxnumbatchedtokens-如何封顶激活显存峰值">3. <code>max_num_batched_tokens</code> 如何封顶激活显存峰值？</h3>
+<p>为什么必须同时限制 <code>max_num_seqs</code> 和 <code>max_num_batched_tokens</code>？因为在 Prefill 阶段，哪怕只有 1 条序列，若一次送入 $T$ 个 tokens，Transformer 单层中间激活（隐藏态、QKV 投影、SwiGLU MLP 的中间门控张量 $d_{\text{ff}}$ 以及词表投影 Logits）的显存占用均与 $T$ 呈严格线性关系：</p>
+<p>\[
+M_{\text{act}}(T) \approx T \cdot b \cdot \Big( c_1 \cdot d_{\text{model}} + c_2 \cdot d_{\text{ff}} + |\mathcal{V}| \cdot \mathbb{I}_{\text{full\_logits}} \Big)
+\]</p>
+<p>（Nano-vLLM 在 <code>ParallelLMHead</code> 中只对每条序列最后一个 token 计算 logits，避开了 $T \times |\mathcal{V}|$ 爆炸，但 MLP 中间激活 $2 \cdot T \cdot d_{\text{ff}} \cdot b$ 依然随 $T$ 线性膨胀。）将单步总 token 数锁死在 <code>max_num_batched_tokens</code> 以下，既能让启动时的 <code>warmup_model()</code> 精确测得最大激活显存峰值、避免运行时 OOM，又直接决定了单步最大延迟与算力饱和点（Roofline 拐点）。</p>
+<hr>
+<h2 id="step-6-vllm-v1-生产级延伸统一-chunked-prefill-与异步调度重叠"><span class="step-badge">Step 6</span> vLLM V1 生产级延伸：统一 Chunked Prefill 与异步调度重叠</h2>
+<p>Nano-vLLM 的 92 行 <code>Scheduler</code> 清晰地展示了 Continuous Batching 的骨架，但在高并发在线服务场景下，它面临两大瓶颈：</p>
+<ol>
+<li><strong>Prefill/Decode 二元割裂导致的 HoL 阻塞</strong>；</li>
+<li><strong>同步循环造成的 CPU/GPU 串行空泡</strong>：每一步都必须等 GPU 采样结果同步拷回 CPU 后，CPU 才能开始下一轮 <code>schedule()</code> 与输入张量构建。</li>
+</ol>
+<p>现在打开生产级 vLLM V1 源码 <code>upstream-vllm/vllm/v1/core/sched/scheduler.py</code> 与 <code>async_scheduler.py</code>，看看它是如何用两项核心重构彻底击穿这两个瓶颈的。</p>
+<h3 id="1-消除二元-isprefill统一的-token-追赶模型">1. 消除二元 <code>is_prefill</code>：统一的 Token 追赶模型</h3>
+<p>在 <code>vllm/v1/core/sched/scheduler.py</code> 第 744–753 行，作者 Woosuk 写下了 vLLM V1 调度器的“第一性原理”注释：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># NOTE(woosuk) on the scheduling algorithm:</span>
+<span class="hljs-comment"># There&#x27;s no &quot;decoding phase&quot; nor &quot;prefill phase&quot; in the scheduler.</span>
+<span class="hljs-comment"># Each request just has the num_computed_tokens and</span>
+<span class="hljs-comment"># num_tokens_with_spec. num_tokens_with_spec =</span>
+<span class="hljs-comment"># len(prompt_token_ids) + len(output_token_ids) + len(spec_token_ids).</span>
+<span class="hljs-comment"># At each step, the scheduler tries to assign tokens to the requests</span>
+<span class="hljs-comment"># so that each request&#x27;s num_computed_tokens can catch up its</span>
+<span class="hljs-comment"># num_tokens_with_spec. This is general enough to cover</span>
+<span class="hljs-comment"># chunked prefills, prefix caching, speculative decoding,</span>
+<span class="hljs-comment"># and the &quot;jump decoding&quot; optimization in the future.</span>
+</code></pre>
+<p>这是一个极其优雅的统一抽象：<strong>调度器不再区分“Prefill 阶段”还是“Decode 阶段”</strong>，每条 <code>Request</code> 只有两个核心进度标量——已计算进度 <code>num_computed_tokens</code> 与目标总长度 <code>num_tokens_with_spec</code>。调度器每步只需输出一个字典 <code>num_scheduled_tokens: dict[str, int]</code>，告诉执行器“本步为每条请求推进多少个 token”：</p>
+<ul>
+<li>普通 Decode 请求：<code>num_tokens_with_spec - num_computed_tokens == 1</code>，本步推进 <code>1</code> 个 token；</li>
+<li>带 $K$ 个草稿 token 的投机解码（Speculative Decoding）请求：一次推进 <code>1 + K</code> 个 token；</li>
+<li>处于 Chunked Prefill 中的请求：一次推进 <code>min(剩余未算 token, token_budget, long_prefill_token_threshold)</code> 个 token。</li>
+</ul>
+<h3 id="2-调度优先级反转先-running再用剩余预算切块接纳-waiting">2. 调度优先级反转：先 <code>RUNNING</code>，再用剩余预算切块接纳 <code>WAITING</code></h3>
+<p>与 Nano-vLLM 截然相反，vLLM V1 的 <code>Scheduler.schedule()</code> 将顺序彻底反转为 <strong>RUNNING 优先 + 单步混批</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># First, schedule the RUNNING requests.  (vllm/v1/core/sched/scheduler.py:815)</span>
+<span class="hljs-keyword">while</span> req_index &lt; <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.running) <span class="hljs-keyword">and</span> token_budget &gt; <span class="hljs-number">0</span>:
+    request = <span class="hljs-variable language_">self</span>.running[req_index]
+    num_new_tokens = (
+        request.num_tokens_with_spec
+        + request.num_output_placeholders
+        - request.num_computed_tokens
+    )
+    <span class="hljs-keyword">if</span> <span class="hljs-number">0</span> &lt; long_prefill_token_threshold &lt; num_new_tokens:
+        num_new_tokens = long_prefill_token_threshold
+    num_new_tokens = <span class="hljs-built_in">min</span>(
+        num_new_tokens, token_budget, input_budget - draft_slots
+    )
+    ...
+    <span class="hljs-keyword">while</span> <span class="hljs-literal">True</span>:
+        new_blocks = <span class="hljs-variable language_">self</span>.kv_cache_manager.allocate_slots(
+            request, num_new_tokens, num_lookahead_tokens=<span class="hljs-variable language_">self</span>.num_lookahead_tokens
+        )
+        <span class="hljs-keyword">if</span> new_blocks <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+            <span class="hljs-keyword">break</span>
+        <span class="hljs-comment"># Preempt lowest-priority (PRIORITY) or newest LIFO (FCFS: self.running.pop())</span>
+        preempted_req = <span class="hljs-variable language_">self</span>.running.pop()  <span class="hljs-comment"># FCFS path</span>
+        <span class="hljs-variable language_">self</span>._preempt_request(preempted_req, scheduled_timestamp, ...)
+        preempted_reqs.append(preempted_req)
+        <span class="hljs-keyword">if</span> preempted_req == request:
+            <span class="hljs-keyword">break</span>
+    ...
+    num_scheduled_tokens[request_id] = num_new_tokens
+    token_budget -= num_new_tokens
+
+<span class="hljs-comment"># Next, schedule the WAITING requests.  (vllm/v1/core/sched/scheduler.py:1087)</span>
+<span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> preempted_reqs <span class="hljs-keyword">and</span> <span class="hljs-variable language_">self</span>._pause_state != PauseState.PAUSED_ALL:
+    <span class="hljs-keyword">while</span> <span class="hljs-literal">True</span>:
+        ...
+        <span class="hljs-comment"># 1. 查询本地前缀缓存 + 可选外部 KVConnector 命中</span>
+        <span class="hljs-comment"># 2. num_new_tokens = min(request.num_tokens - num_computed_tokens, request_token_budget)</span>
+        <span class="hljs-comment"># 3. 仅当 enable_chunked_prefill 为 True 时允许切块混入当前 step</span>
+        <span class="hljs-comment"># 4. allocate_slots() 按本步实际推进量按需分配物理块</span>
+        num_scheduled_tokens[request_id] = num_new_tokens
+        token_budget -= num_new_tokens
+</code></pre>
+<p>这种设计直接带来三重生产级收益：</p>
+<ol>
+<li><strong>消除 Decode ITL 尖峰</strong>：正在生成的 Decode 请求永远优先拿到预算（每条只占 1 个 token 预算），剩余的大块 <code>token_budget</code> 自动切片喂给 <code>waiting</code> 里的 Prefill 请求，在<strong>同一个 GPU 前向 step 内完成 Prefill+Decode 混批</strong>；</li>
+<li><strong>提升 Decode 阶段算术强度（Arithmetic Intensity）</strong>：纯 Decode 属于严重 Memory-Bound（每次读取整套模型权重只算 $B_d$ 个 token），将 Prefill 的数百/数千个 token 拼进同一次权重读取中，让 GEMM 算子“免费”搭便车进入 Compute-Bound 区间；</li>
+<li><strong>差分通信载荷 <code>SchedulerOutput</code></strong>：<code>schedule()</code> 将新准入请求打包为 <code>scheduled_new_reqs: list[NewRequestData]</code>，而持续运行请求仅发送增量 <code>scheduled_cached_reqs: CachedRequestData</code>（只传新增的 <code>new_block_ids</code> 与 <code>num_computed_tokens</code>，常规模式下甚至不重传 token IDs），大幅降低跨进程序列化开销。</li>
+</ol>
+<h3 id="3-asyncscheduler用占位符让-cpu-调度与-gpu-执行流水线重叠">3. <code>AsyncScheduler</code>：用占位符让 CPU 调度与 GPU 执行流水线重叠</h3>
+<p>在同步模式下，单步耗时为 $T_{\text{step}}^{\text{sync}} = T_{\text{CPU\_sched}} + T_{\text{GPU\_exec}} + T_{\text{D2H\_sync}}$。当小模型搭配高并发 Decode（如 $T_{\text{GPU\_exec}} \approx 3\text{ ms}$）时，Python 侧的调度与元数据准备（$0.5\text{–}1.5\text{ ms}$）会造成高达 20%–35% 的 GPU 空泡。</p>
+<p>vLLM V1 通过 <code>upstream-vllm/vllm/v1/core/sched/async_scheduler.py</code> 的 <code>AsyncScheduler</code> 与 <code>vllm/v1/engine/core.py</code> 的 <code>EngineCore.step_with_batch_queue()</code> 实现了 <strong>CPU/GPU 异步重叠</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># vllm/v1/core/sched/async_scheduler.py:10-56 (核心片段)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">AsyncScheduler</span>(<span class="hljs-title class_ inherited__">Scheduler</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_update_after_schedule</span>(<span class="hljs-params">self, scheduler_output: SchedulerOutput</span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-built_in">super</span>()._update_after_schedule(scheduler_output)
+        spec_decode_tokens = scheduler_output.scheduled_spec_decode_tokens
+        spec_token_placeholders = [-<span class="hljs-number">1</span>] * scheduler_output.num_spec_tokens_to_schedule
+        <span class="hljs-keyword">for</span> req_id <span class="hljs-keyword">in</span> scheduler_output.num_scheduled_tokens:
+            request = <span class="hljs-variable language_">self</span>.requests[req_id]
+            <span class="hljs-keyword">if</span> request.is_prefill_chunk:
+                <span class="hljs-keyword">continue</span>
+
+            cur_num_spec_tokens = <span class="hljs-built_in">len</span>(spec_decode_tokens.get(req_id, ()))
+            request.num_output_placeholders += (
+                <span class="hljs-variable language_">self</span>.num_sampled_tokens_per_step + cur_num_spec_tokens
+            )
+            request.num_output_placeholder_steps += <span class="hljs-number">1</span>
+            request.spec_token_ids = spec_token_placeholders
+            request.next_decode_eligible_step = <span class="hljs-variable language_">self</span>.current_step + <span class="hljs-variable language_">self</span>.decode_stagger
+</code></pre>
+<p>它的核心机制可以拆解为“<strong>先乐观占位，后异步对账</strong>”三步闭环：</p>
+<ol>
+<li><strong>非阻塞入队（<code>EngineCore.step_with_batch_queue</code>）</strong>：调度完 step $t$ 后，调用 <code>execute_model(scheduler_output, non_block=True)</code> 和 <code>sample_tokens(..., non_block=True)</code>，立刻把 <code>Future</code> 压入 <code>batch_queue</code>；只要队列未满（<code>len(batch_queue) &lt; batch_queue_size</code>），CPU 不阻塞等待 GPU，直接进入 step $t+1$ 的 <code>schedule()</code>。</li>
+<li><strong>乐观推进与占位符（<code>AsyncScheduler._update_after_schedule</code>）</strong>：
+<ul>
+<li>基类 <code>_update_after_schedule()</code> 先把 <code>request.num_computed_tokens += num_scheduled_token</code> 与 <code>request.num_in_flight_tokens += num_scheduled_token</code> 提前推进；</li>
+<li><code>AsyncScheduler</code> 再为非分块请求追加 <code>request.num_output_placeholders += 1 (+ cur_num_spec_tokens)</code>——相当于在 CPU 侧先记一笔“GPU 正在算出的这 1 个未知 token，下一步也要被当作输入 token 调度”。在 step $t+1$ 调度时，<code>num_new_tokens = num_tokens_with_spec + num_output_placeholders - num_computed_tokens</code> 正好算出 1，而真实 token ID 则由 Worker 端在 GPU 显存里直接用上一步采样输出张量就地替换，全程零 D2H 同步等待！</li>
+</ul>
+</li>
+<li><strong>异步回填与陈旧输出排水（<code>Scheduler.update_from_output</code>）</strong>：
+<ul>
+<li>当 step $t$ 的 <code>Future</code> 返回 <code>ModelRunnerOutput</code> 时，<code>update_from_output()</code> 扣减 <code>num_in_flight_tokens</code>、调用 <code>_update_request_with_output()</code> 追加真实生成的 <code>new_token_ids</code> 并扣除 <code>num_output_placeholders</code>；</li>
+<li>若投机解码有 $r$ 个草稿被拒绝，回滚 <code>num_computed_tokens -= r</code> 和 <code>num_output_placeholders -= r</code>；</li>
+<li>若某请求在 step $t$ 在途期间于 step $t+1$ 被抢占（<code>_preempt_request</code> 将其 <code>num_stale_output_tokens = request.num_in_flight_tokens</code> 记账），旧批次返回时通过 <code>output_is_stale</code> 安全排空，不污染已重置的进度计数器。</li>
+</ul>
+</li>
+</ol>
+<p>在稳态下，异步调度将单步吞吐节拍从串联变为并联：</p>
+<p>\[
+T_{\text{step}}^{\text{async}} \approx \max\!\Big(T_{\text{CPU\_sched}},\; T_{\text{GPU\_exec}}\Big)
+\]</p>
+<div class="compare-grid"><div class="compare-card"><h4>Nano-vLLM <code>Scheduler</code>（92 行）</h4>
+<ul>
+<li><strong>调度范式</strong>：严格二元分离 <code>(seqs, is_prefill)</code>，<strong>Prefill 绝对优先</strong>，仅首条等待请求允许分块。</li>
+<li><strong>预算与页表</strong>：首次 Prefill 一次性分配整条序列所需的全部物理块；Decode 仅在 <code>len(seq) % block_size == 1</code> 时追加 1 块。</li>
+<li><strong>抢占机制</strong>：仅支持 FCFS + LIFO 尾抢占（<code>self.running.pop()</code>），触发后全部释放并 <code>waiting.appendleft()</code> 重算。</li>
+<li><strong>执行节拍</strong>：同步阻塞 <code>schedule() → run() → postprocess()</code>，每步等待采样结果回传 CPU。</li>
+<li><strong>元数据通信</strong>：通过共享内存 pickle 整个 <code>Sequence</code> 对象状态（Decode 仅发 <code>last_token</code>）。</li>
+</ul>
+</div>
+<div class="compare-card"><h4>vLLM V1 <code>Scheduler</code> / <code>AsyncScheduler</code></h4>
+<ul>
+<li><strong>调度范式</strong>：消除 <code>is_prefill</code>，<strong>RUNNING 优先 + 统一 Chunked Prefill 混批</strong>，通过 <code>num_scheduled_tokens</code> 统一表示 Decode / Prefill / Spec Decode。</li>
+<li><strong>预算与页表</strong>：按每步实际推进量 <code>allocate_slots()</code> 增量分配物理块，支持 <code>long_prefill_token_threshold</code> 防长请求垄断预算。</li>
+<li><strong>抢占机制</strong>：支持 FCFS（LIFO）与 <code>SchedulingPolicy.PRIORITY</code>（最低优先级抢占，含同步回滚已分配预算），配合 <code>num_stale_output_tokens</code> 处理在途输出。</li>
+<li><strong>执行节拍</strong>：<code>AsyncScheduler</code> 注入 <code>num_output_placeholders</code>，与 <code>batch_queue</code> 配合实现 CPU/GPU 全流水线重叠。</li>
+<li><strong>元数据通信</strong>：<code>SchedulerOutput</code> 差分传输（<code>NewRequestData</code> + <code>CachedRequestData</code>），热路径零全量重传。</li>
+</ul>
+</div></div>
+<hr>
+<h2 id="step-7-源码自测与工程思考题"><span class="step-badge">Step 7</span> 源码自测与工程思考题</h2>
+<details class="problem-details"><summary>思考题 1：为什么 <code>schedule()</code> 第 42 行要加 <code>and scheduled_seqs</code>？如果删掉它会出什么问题？</summary><div class="details-body"><p>查看 <code>upstream/nanovllm/engine/scheduler.py</code> 第 42–43 行：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">if</span> remaining &lt; num_tokens <span class="hljs-keyword">and</span> scheduled_seqs:  <span class="hljs-comment"># only allow chunked prefill for the first seq</span>
+    <span class="hljs-keyword">break</span>
+</code></pre>
+<ul>
+<li><strong>如果删掉 <code>and scheduled_seqs</code></strong>（即改成 <code>if remaining &lt; num_tokens: break</code>）：当 <code>waiting[0]</code> 是一条未缓存长度大于 <code>max_num_batched_tokens</code>（例如 <code>max_num_batched_tokens = 4096</code>，但 prompt 长度为 <code>6000</code> 且未命中缓存）的请求时，即便 <code>scheduled_seqs</code> 为空、<code>remaining == 4096</code>，条件 <code>4096 &lt; 6000</code> 依然为真，循环直接 <code>break</code>！如果此时 <code>running</code> 也为空，程序会继续落入第 71 行触发 <code>assert scheduled_seqs</code> 崩溃；如果 <code>running</code> 非空，这条超长请求将在 <code>waiting[0]</code> 永远卡死（队头活锁），并阻挡其后所有正常短请求。</li>
+<li><strong>保留 <code>and scheduled_seqs</code> 的含义</strong>：只有当它作为本步首条请求时才允许被截断分块（<code>min(num_tokens, remaining)</code>）；一旦本步已经装入了至少 1 条请求，遇到放不下的下一条就停止打包，保证 <code>waiting</code> 中最多只有一条处于分块进行中的请求。</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>思考题 2：把 <code>postprocess()</code> 第 83 行和第 84 行互换位置，或者删掉第 86–87 行，分别会导致什么 Bug？</summary><div class="details-body"><p>原代码（<code>upstream/nanovllm/engine/scheduler.py</code> 第 83–88 行）：</p>
+<pre><code class="hljs language-python"><span class="hljs-variable language_">self</span>.block_manager.hash_blocks(seq)
+seq.num_cached_tokens += seq.num_scheduled_tokens
+seq.num_scheduled_tokens = <span class="hljs-number">0</span>
+<span class="hljs-keyword">if</span> is_prefill <span class="hljs-keyword">and</span> seq.num_cached_tokens &lt; seq.num_tokens:
+    <span class="hljs-keyword">continue</span>
+seq.append_token(token_id)
+</code></pre>
+<ol>
+<li><strong>互换第 83 行与第 84 行</strong>：<code>BlockManager.hash_blocks(seq)</code> 内部计算新填满的块区间为：
+<ul>
+<li><code>start = seq.num_cached_tokens // self.block_size</code></li>
+<li><code>end = (seq.num_cached_tokens + seq.num_scheduled_tokens) // self.block_size</code>
+如果先执行了 <code>seq.num_cached_tokens += seq.num_scheduled_tokens</code>，<code>start</code> 会跳过本步刚计算完的块，而 <code>end</code> 会超前偏移 <code>num_scheduled_tokens</code>，直接导致两个灾难：要么对尚未写入 KV 值的物理块错误注册哈希（后续请求前缀缓存命中后读到脏显存），要么 <code>end &gt; len(seq.block_table)</code> 直接触发 <code>IndexError</code>。</li>
+</ul>
+</li>
+<li><strong>删掉第 86–87 行</strong>：当一条长 prompt 分两步 Prefill（例如总长 20000，<code>max_num_batched_tokens = 16384</code>）时，第一步结束后就会错误地把中间位置（第 16384 个 token 处）采样出的垃圾 token <code>append_token</code> 到 <code>seq.token_ids</code> 末尾！这不仅破坏了 prompt 内容、使 <code>seq.num_tokens</code> 多出 1 个非法 token，还会让后续生成结果完全错乱。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 3：为什么 Decode 循环结束时要写 <code>self.running.extendleft(reversed(scheduled_seqs))</code> 而不是 <code>self.running.extend(scheduled_seqs)</code>？</summary><div class="details-body"><p>设 <code>self.running</code> 在本步开始前共有 5 条按到达先后排列的请求 <code>[R0, R1, R2, R3, R4]</code>，且 <code>max_num_seqs = 3</code>：</p>
+<ul>
+<li>本步 <code>popleft()</code> 依次取出并调度了 <code>scheduled_seqs = [R0, R1, R2]</code>，此时 <code>self.running</code> 中还剩 <code>[R3, R4]</code>。</li>
+<li>若使用 <code>self.running.extendleft(reversed([R0, R1, R2]))</code>，队列还原为 <code>[R0, R1, R2, R3, R4]</code>——<strong>严格保持老请求在前、新请求在后</strong>，下次显存不足触发 LIFO 抢占 <code>self.running.pop()</code> 时，优先牺牲的仍是最新请求 <code>R4</code>。</li>
+<li>若错误改用 <code>self.running.extend(scheduled_seqs)</code>，队列会变成 <code>[R3, R4, R0, R1, R2]</code>：虽然表面上变成了轮转调度（Round-Robin），但会导致<strong>最老的请求 <code>R2</code>、<code>R1</code> 跑到了队尾</strong>，一旦发生显存紧张，<code>self.running.pop()</code> 会把已经辛苦生成了上千个 token 的老请求先抢占掉，造成最大化的重算浪费。</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>思考题 4：在 vLLM V1 <code>AsyncScheduler</code> 中，如果一条请求在 step $t$ 刚刚生成了 <code>EOS</code>，CPU 为什么可能会多调度出一次 step $t+1$？系统如何保证正确性？</summary><div class="details-body"><p>在 <code>AsyncScheduler</code> 下，当 GPU 正在执行 step $t$ 时，CPU 尚未拿到 step $t$ 的采样结果（因此不知道它是否命中了 <code>EOS</code>），于是根据 <code>num_output_placeholders</code> 乐观地把该请求也排进了 step $t+1$（仅当 <code>min_num_output_tokens &gt;= request.max_tokens</code> 时，<code>_needs_no_more_steps()</code> 才能提前确定不再多排一步）。</p>
+<ul>
+<li>当 step $t$ 的结果返回 <code>update_from_output()</code> 时，<code>_update_request_with_output()</code> 中的 <code>check_stop()</code> 检测到 <code>EOS</code>，将请求标记为 <code>FINISHED_STOPPED</code>，通过 <code>_free_request()</code> 释放资源并将其加入 <code>finished_req_ids</code>（同时若启用了 <code>defer_block_free</code>，还会按 <code>sched_step_seq</code> 延迟归还块，防止 step $t+1$ 在途写入发生数据竞争）。</li>
+<li>当已经发出的 step $t+1$ 结果随后到达 <code>update_from_output()</code> 时，第 2580 行检查 <code>if request is None or request.is_finished(): continue</code>，<strong>直接静默丢弃</strong>这多算出来的一步输出，对外严格保证不泄漏 <code>EOS</code> 之后的任何多余 token。</li>
+</ul>
+</div></details>
+<div class="takeaway"><p><strong>本章核心收束</strong>：Nano-vLLM 的 <code>Scheduler</code> 用 92 行代码实现了 Continuous Batching 的四大支柱——双 <code>deque</code> 状态流转、前缀感知的 Token 预算与首序列分块、基于 <code>while-else</code> 的 LIFO 抢占重算，以及严格保序的后处理哈希落盘；而生产级 vLLM V1 则在此基础上通过<strong>消除二元阶段（Unified Chunked Prefill）</strong>解决 Decode ITL 毛刺，通过<strong>占位符驱动的异步流水线（<code>AsyncScheduler</code>）</strong>隐藏 CPU 调度开销。下一章我们将进入执行层 <code>ModelRunner</code>，看调度器输出的 <code>seqs</code> 如何跨越进程边界转化为 GPU 上的张量与页表。</p>
+</div>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <a class="pager-card pager-prev" href="../block-manager-prefix-cache/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 2：BlockManager 与前缀缓存</span></a>
+    <a class="pager-card pager-next" href="../model-runner-ipc/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 4：ModelRunner 与共享内存 IPC</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-从-static-batching-到-continuous-batching队列与约束建模">Step 1 从 Static Batching 到 Continuous Batching：队列与约束建模</a></li><li class="toc-h2"><a href="#step-2-schedule-phase-1prefill-优先前缀感知预算与首序列分块">Step 2 schedule() Phase 1：Prefill 优先、前缀感知预算与首序列分块</a></li><li class="toc-h3"><a href="#1-前缀缓存感知的未计算-token-核算第-3541-行">1. 前缀缓存感知的未计算 Token 核算（第 35–41 行）</a></li><li class="toc-h3"><a href="#2-为什么只允许第一个序列触发分块第-4243-行">2. 为什么只允许“第一个序列”触发分块（第 42–43 行）？</a></li><li class="toc-h3"><a href="#3-全量预分配页表-vs-延迟入队-running第-4452-行">3. 全量预分配页表 vs 延迟入队 running（第 44–52 行）</a></li><li class="toc-h3"><a href="#4-严格-prefill-decode-分离第-5455-行">4. 严格 Prefill-Decode 分离（第 54–55 行）</a></li><li class="toc-h2"><a href="#step-3-schedule-phase-2decode-推进lifo-抢占与保序归还">Step 3 schedule() Phase 2：Decode 推进、LIFO 抢占与保序归还</a></li><li class="toc-h2"><a href="#step-4-postprocess哈希落盘顺序中间分块丢弃与终结清理">Step 4 postprocess()：哈希落盘顺序、中间分块丢弃与终结清理</a></li><li class="toc-h2"><a href="#step-5-系统建模与数学分析hol-阻塞重算-vs-换出显存封顶">Step 5 系统建模与数学分析：HoL 阻塞、重算 vs 换出、显存封顶</a></li><li class="toc-h3"><a href="#1-严格-prefill-first-为什么会制造-decode-itl-毛刺head-of-line-blocking">1. 严格 Prefill-First 为什么会制造 Decode ITL 毛刺（Head-of-Line Blocking）？</a></li><li class="toc-h3"><a href="#2-抢占恢复的数学权衡recompute重算vs-swapcpu-换出">2. 抢占恢复的数学权衡：Recompute（重算）vs Swap（CPU 换出）</a></li><li class="toc-h3"><a href="#3-maxnumbatchedtokens-如何封顶激活显存峰值">3. max_num_batched_tokens 如何封顶激活显存峰值？</a></li><li class="toc-h2"><a href="#step-6-vllm-v1-生产级延伸统一-chunked-prefill-与异步调度重叠">Step 6 vLLM V1 生产级延伸：统一 Chunked Prefill 与异步调度重叠</a></li><li class="toc-h3"><a href="#1-消除二元-isprefill统一的-token-追赶模型">1. 消除二元 is_prefill：统一的 Token 追赶模型</a></li><li class="toc-h3"><a href="#2-调度优先级反转先-running再用剩余预算切块接纳-waiting">2. 调度优先级反转：先 RUNNING，再用剩余预算切块接纳 WAITING</a></li><li class="toc-h3"><a href="#3-asyncscheduler用占位符让-cpu-调度与-gpu-执行流水线重叠">3. AsyncScheduler：用占位符让 CPU 调度与 GPU 执行流水线重叠</a></li><li class="toc-h2"><a href="#step-7-源码自测与工程思考题">Step 7 源码自测与工程思考题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

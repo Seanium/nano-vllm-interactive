@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>从 Nano-vLLM 到生产级 vLLM V1：源码级架构演进 | Nano-vLLM 交互精学指南</title>
+  <meta name="description" content="Chunked Prefill、Async Scheduler、Hybrid KV、Speculative Decoding 与 PD 分离" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('nanovllm-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">Nano-vLLM → vLLM V1</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
+<a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
+<div class="sidebar-group-title">显存与调度核心</div>
+<a class="nav-link" href="../block-manager-prefix-cache/"><span class="nav-part">P2</span><span>BlockManager 与前缀缓存</span></a>
+<a class="nav-link" href="../scheduler-batching/"><span class="nav-part">P3</span><span>Continuous Batching 调度</span></a>
+<div class="sidebar-group-title">执行器与算子内核</div>
+<a class="nav-link" href="../model-runner-ipc/"><span class="nav-part">P4</span><span>ModelRunner 与共享内存 IPC</span></a>
+<a class="nav-link" href="../attention-triton-kv/"><span class="nav-part">P5</span><span>Attention 与 Triton KV</span></a>
+<a class="nav-link" href="../cuda-graph-capture/"><span class="nav-part">P6</span><span>CUDA Graph 捕获与回放</span></a>
+<div class="sidebar-group-title">模型层与生产演进</div>
+<a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
+<a class="nav-link active" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
+<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 8</span>
+            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
+          </div>
+          <h1>从 Nano-vLLM 到生产级 vLLM V1：源码级架构演进</h1>
+          <p class="chapter-subtitle">Chunked Prefill、Async Scheduler、Hybrid KV、Speculative Decoding 与 PD 分离</p>
+        </header>
+        <div class="chapter-body"><p>前七章我们逐行拆解了 <code>nano-vllm</code> 的 ~1,200 行核心代码，它以极低的认知负担完整呈现了现代 LLM 推理引擎的四大基石：Paged KV + 前缀哈希缓存、Continuous Batching、张量并行算子层、以及静态 CUDA Graph 捕获。</p>
+<p>但当你把这样一个教学级引擎推入真实的生产环境——面对每秒数百并发的 HTTP SSE 流式请求、128K 超长上下文、Gemma-3 / Llama-4 / Bamba 这类混合注意力与状态空间模型（SSM）、DeepSeek-V3 级别的超大 MoE 专家并行集群，以及严格的 TTFT（首字延迟）与 ITL（词间延迟）SLO——<code>nano-vllm</code> 的极简假设会在七个关键位置撞墙。本章直接对照真实 <strong>vLLM V1</strong> 上游源码（<code>vllm/v1/</code> 与 <code>docs/design/</code>），用源码级视角打通这七次架构跃迁。</p>
+<div class="guide-hero-grid">
+<div class="guide-card"><p><strong>控制面解耦与零气泡调度</strong>
+从单进程 GIL 串行循环跃迁至 ZMQ 进程隔离 <code>EngineCoreProc</code>、统一 Token Budget 的 Chunked Prefill 以及 CPU/GPU 重叠的 <code>AsyncScheduler</code>。</p>
+</div>
+<div class="guide-card"><p><strong>内存、编译与解码加速</strong>
+从同构全注意力页表跃迁至 <code>HybridKVCacheCoordinator</code> 统一页池、<code>Piecewise + Full</code> 分段 CUDA Graph，以及原生融合进调度器的 Speculative Decoding 与 Bitmask 结构化输出。</p>
+</div>
+<div class="guide-card"><p><strong>分布式集群与 MoE 扩展</strong>
+从单机 TP 跃迁至基于 NIXL RDMA 租约的 PD 分离架构、多级 KV Offloading，以及面向 MoE 的 DP+EP、<code>FusedMoEModularKernel</code>、DBO 双微批重叠与 EPLB 动态负载均衡。</p>
+</div>
+</div>
+<p>下面先通过交互式架构对照面板，直观浏览 <code>nano-vllm</code> 与生产级 <strong>vLLM V1</strong> 在核心子系统上的逐项演进：</p>
+<div class="interactive-widget" data-widget="nv-v1-diff"></div>
+<hr>
+<h2 id="step-1-进程隔离的-enginecore-与-zeromq-异步流式管线"><span class="step-badge">Step 1</span> 进程隔离的 EngineCore 与 ZeroMQ 异步流式管线</h2>
+<h3 id="11-nano-vllm-的单进程-gil-瓶颈">1.1 Nano-vLLM 的单进程 GIL 瓶颈</h3>
+<p>回顾 <code>nanovllm/engine/llm_engine.py</code> 的 <code>LLMEngine</code>：在它的单进程主循环里，<code>AutoTokenizer.encode()</code>、<code>Scheduler.schedule()</code>、Rank 0 的 <code>ModelRunner.call(&quot;run&quot;, ...)</code> 与 <code>AutoTokenizer.decode()</code> 全部挤在同一个 Python 进程里同步执行：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/llm_engine.py (L49-55)</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">step</span>(<span class="hljs-params">self</span>):
+    seqs, is_prefill = <span class="hljs-variable language_">self</span>.scheduler.schedule()
+    num_tokens = <span class="hljs-built_in">sum</span>(seq.num_scheduled_tokens <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs) <span class="hljs-keyword">if</span> is_prefill <span class="hljs-keyword">else</span> -<span class="hljs-built_in">len</span>(seqs)
+    token_ids = <span class="hljs-variable language_">self</span>.model_runner.call(<span class="hljs-string">&quot;run&quot;</span>, seqs, is_prefill)
+    <span class="hljs-variable language_">self</span>.scheduler.postprocess(seqs, token_ids, is_prefill)
+    outputs = [(seq.seq_id, seq.completion_token_ids) <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs <span class="hljs-keyword">if</span> seq.is_finished]
+    <span class="hljs-keyword">return</span> outputs, num_tokens
+</code></pre>
+<p>在离线批量评测中这毫无问题；但在线服务（Online Serving）下，HTTP 请求解析、OpenAI API JSON 序列化、SSE 增量反分词（Detokenization）、多模态图像解码以及 Python 垃圾回收（GC）会与 GPU 调度循环剧烈争抢同一把 <strong>Python GIL</strong>。假设单步 Decode 的 GPU 计算时间 $T_{\text{gpu}} = 12\text{ ms}$，而前端处理 200 路并发 SSE 输出的 CPU + GIL 抖动为 $T_{\text{cpu\_api}} = 6\text{ ms}$，则 GPU 有效利用率直接跌落至：</p>
+<p>\[\eta_{\text{gpu}} = \frac{T_{\text{gpu}}}{T_{\text{gpu}} + T_{\text{cpu\_api}}} = \frac{12}{12 + 6} \approx 66.7\%\]</p>
+<h3 id="12-vllm-v1-的四类进程拓扑与-zmq-通信">1.2 vLLM V1 的四类进程拓扑与 ZMQ 通信</h3>
+<p>根据 <code>docs/design/arch_overview.md</code> 与 <code>vllm/v1/engine/core.py</code>、<code>async_llm.py</code>、<code>core_client.py</code>，vLLM V1 将引擎彻底拆分为职责隔离的多进程架构。设部署总卡数为 $N = \text{DP} \times \text{PP} \times \text{TP}$，API Server 进程数为 $A$（默认 $A = \text{DP}$），则进程总数精确为：</p>
+<p>\[P_{\text{total}} = A + \text{DP} + N + \mathbb{I}[\text{DP} > 1]\]</p>
+<ul>
+<li><strong>API Server Process（$A$ 个，<code>AsyncLLM</code>）</strong>：运行 FastAPI/Uvicorn 事件循环、Tokenizer 编解码与多模态媒体加载线程（默认 8 线程），通过 <code>EngineCoreClient</code> 的多进程子类（<code>SyncMPClient</code> / <code>AsyncMPClient</code> / <code>DPAsyncMPClient</code> / <code>DPLBAsyncMPClient</code>，见 <code>vllm/v1/engine/core_client.py</code>）以 <strong>ZeroMQ many-to-many 拓扑</strong>连接所有 EngineCore。</li>
+<li><strong>EngineCore Process（$\text{DP}$ 个，<code>EngineCoreProc</code> / <code>DPEngineCoreProc</code>）</strong>：每个 DP rank 独占一个无 HTTP 负载的纯调度进程。它在初始化尾部显式调用 <code>freeze_gc_heap()</code>（<code>vllm/v1/engine/core.py</code> L291）冻结启动期常驻对象，消除老年代 GC 停顿；随后进入 <code>run_busy_loop()</code> 持续泵送 GPU。</li>
+<li><strong>GPU Worker Process（$N$ 个）</strong>：每卡一进程，持有模型权重、KV Cache 与 <code>GPUModelRunner</code>，接收来自所属 <code>EngineCore</code> 的 RPC 指令。</li>
+<li><strong>DP Coordinator Process（$\text{DP} > 1$ 时 1 个，<code>vllm/v1/engine/coordinator.py</code>）</strong>：汇总各 DP rank 上报的负载计数与 KV Cache 使用率，并协调 MoE 同步前向步进。</li>
+</ul>
+<p>看 <code>EngineCoreProc.run_busy_loop()</code>（<code>vllm/v1/engine/core.py</code> L1879–1958）如何做到“CPU 零闲置且不被前端阻塞”：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># vllm/v1/engine/core.py (L1879-1890, 1947-1957)</span>
+<span class="hljs-meta">@fault_tolerant_wrapper</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">run_busy_loop</span>(<span class="hljs-params">self</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Core busy loop of the EngineCore.&quot;&quot;&quot;</span>
+    <span class="hljs-keyword">while</span> <span class="hljs-variable language_">self</span>._handle_shutdown():
+        <span class="hljs-comment"># 1) Poll the input queue until there is work to do.</span>
+        <span class="hljs-variable language_">self</span>._process_input_queue()
+        <span class="hljs-comment"># Publish request counts before and after GPU step to ensure freshness.</span>
+        <span class="hljs-variable language_">self</span>._maybe_publish_request_counts()
+        <span class="hljs-comment"># 2) Step the engine core and return the outputs.</span>
+        <span class="hljs-variable language_">self</span>._process_engine_step()
+        <span class="hljs-variable language_">self</span>._maybe_publish_request_counts()
+    <span class="hljs-keyword">raise</span> SystemExit
+</code></pre>
+<p>后台独立的输入线程通过 <code>zmq.DEALER</code> 套接字（与可选的 <code>zmq.XSUB</code> 协调套接字）配合 <code>zmq.Poller</code> 接收前端发来的 <code>EngineCoreRequest</code>，经 <code>MsgpackDecoder</code> 零拷贝反序列化后推入本地 <code>self.input_queue</code>；主线程完成 <code>self.step_fn()</code> 后，将 <code>EngineCoreOutputs</code> 非阻塞写入 <code>self.output_queue</code>，由独立输出线程经 <code>MsgpackEncoder</code> 与 <code>zmq.PUSH</code> 套接字（支持 <code>zmq.SNDMORE</code> 多帧发送）流式回推给对应的 API Server。</p>
+<div class="intuition-box"><p><strong>为什么 V1 用 <code>msgspec</code> + ZMQ 替代 <code>pickle</code>？</strong>
+在 <code>nano-vllm</code> 中，Rank 0 通过 <code>pickle.dumps()</code> 把整个 <code>Sequence</code> 对象列表写入共享内存。在生产高并发下，每步序列化数百条请求的完整状态会产生毫秒级 CPU 开销。vLLM V1 一方面用 <code>MsgpackEncoder</code> / <code>MsgpackDecoder</code>（底层基于 C 实现的 <code>msgspec</code>）替代 <code>pickle</code>，另一方面让 GPU Worker 持久化维护请求状态表（<code>InputBatch</code>），每次调度只发送<strong>增量 diff</strong>（新请求元数据 + 已缓存请求的调度 token 数），把跨进程载荷压缩了一个数量级。</p>
+</div>
+<hr>
+<h2 id="step-2-统一-token-budgetchunked-prefill-与-async-scheduling"><span class="step-badge">Step 2</span> 统一 Token Budget、Chunked Prefill 与 Async Scheduling</h2>
+<h3 id="21-消除-prefill-引起的-decode-itl-尖刺">2.1 消除 Prefill 引起的 Decode ITL 尖刺</h3>
+<p>在 <code>nanovllm/engine/scheduler.py</code>（L30–55）中，调度器存在硬性的<strong>阶段二分</strong>：只要 <code>self.waiting</code> 队列里有新请求，调度器就会优先做 Prefill 并直接 <code>return scheduled_seqs, True</code>，<strong>完全跳过所有正在运行的 Decode 请求</strong>；并且只在 <code>scheduled_seqs</code> 为空时才允许第一条请求做切块。</p>
+<p>设有一条长度为 $L_p = 16{,}384$ 的长 Prompt 到达，且 <code>max_num_batched_tokens = 16384</code>，在单卡 Prefill 算力 $\text{TPS}_{\text{prefill}} = 40{,}000\text{ tok/s}$ 下，该次 Prefill 独占 GPU 长达：</p>
+<p>\[T_{\text{stall}} = \frac{L_p}{\text{TPS}_{\text{prefill}}} \approx 410\text{ ms}\]</p>
+<p>所有正在流畅流式输出的 Decode 用户都会同时遭遇一次 410 ms 的 <strong>ITL 冻结尖刺（Head-of-Line Blocking）</strong>。</p>
+<p>vLLM V1 在 <code>vllm/v1/core/sched/scheduler.py</code> 中彻底删除了 “Prefill 阶段” 与 “Decode 阶段” 的概念。源码开头的注释（L744–753）一语道破整个 V1 调度器的数学统一性：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># vllm/v1/core/sched/scheduler.py (L744-753, L816-856)</span>
+<span class="hljs-comment"># NOTE(woosuk) on the scheduling algorithm:</span>
+<span class="hljs-comment"># There&#x27;s no &quot;decoding phase&quot; nor &quot;prefill phase&quot; in the scheduler.</span>
+<span class="hljs-comment"># Each request just has the num_computed_tokens and</span>
+<span class="hljs-comment"># num_tokens_with_spec. num_tokens_with_spec =</span>
+<span class="hljs-comment"># len(prompt_token_ids) + len(output_token_ids) + len(spec_token_ids).</span>
+<span class="hljs-comment"># At each step, the scheduler tries to assign tokens to the requests</span>
+<span class="hljs-comment"># so that each request&#x27;s num_computed_tokens can catch up its</span>
+<span class="hljs-comment"># num_tokens_with_spec.</span>
+
+token_budget = <span class="hljs-variable language_">self</span>.max_num_scheduled_tokens
+input_budget = <span class="hljs-variable language_">self</span>.scheduler_config.max_num_batched_tokens
+
+<span class="hljs-comment"># First, schedule the RUNNING requests.</span>
+<span class="hljs-keyword">while</span> req_index &lt; <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.running) <span class="hljs-keyword">and</span> token_budget &gt; <span class="hljs-number">0</span>:
+    request = <span class="hljs-variable language_">self</span>.running[req_index]
+    num_new_tokens = (
+        request.num_tokens_with_spec
+        + request.num_output_placeholders
+        - request.num_computed_tokens
+    )
+    <span class="hljs-keyword">if</span> <span class="hljs-number">0</span> &lt; long_prefill_token_threshold &lt; num_new_tokens:
+        num_new_tokens = long_prefill_token_threshold
+    num_new_tokens = <span class="hljs-built_in">min</span>(num_new_tokens, token_budget, input_budget - draft_slots)
+</code></pre>
+<p>调度逻辑变成一个极其干净的<strong>统一 Token 预算填充循环</strong>：</p>
+<ol>
+<li><strong>优先服务 <code>self.running</code></strong>：每条正在 Decode 的请求仅消耗 1（或含投机草稿的 $1+K$）个 token 预算，优先拿到计算槽位，确保已有用户的 ITL 稳定。</li>
+<li><strong>剩余预算切分 <code>self.waiting</code>（Chunked Prefill）</strong>：若 <code>token_budget</code> 仍有富余（例如总预算 2,048，128 条 Decode 请求只用了 128 tokens，剩余 1,920 tokens），立即从 <code>waiting</code> 取新请求，将长 Prompt 按 <code>min(num_new_tokens, request_token_budget)</code> 切块，与 Decode 请求<strong>混排在同一个 Forward Batch</strong> 中执行。</li>
+<li><strong>防止单条长请求饿死同伴</strong>：通过 <code>long_prefill_token_threshold</code> 限制单步内单条长 Prefill 最多占用的 token 数；而当系统中只有这一条请求时（<code>num_running + num_waiting == 1</code>），<code>_effective_long_prefill_threshold</code> 会自动放开上限让其吃满整个预算。</li>
+</ol>
+<div class="formula-card"><p><strong>Chunked Prefill 的算力-延迟折中推导</strong>
+设单步总预算为 $B$（如 $B=2048$），当前有 $N_d$ 条 Decode 请求（每条 1 token），则新 Prefill 分到的 chunk 大小为 $C = B - N_d$。单步耗时 $T_{\text{step}}(B)$ 近似受限于 GEMM 计算与权重读取的较大值：</p>
+<p>\[T_{\text{step}}(B) \approx \max\!\left(\frac{2 P \cdot B}{\text{FLOPS}_{\text{gpu}}},\; \frac{\text{Bytes}_{\text{weights}} + \text{Bytes}_{\text{kv}}}{\text{BW}_{\text{hbm}}}\right)\]</p>
+<p>当 $B$ 选在 GPU 算术强度拐点（Roofline Ridge Point，如 H100 FP16 下约 256–1024 tokens）附近时，<strong>在几乎不增加 Decode 单步耗时（权重读取时间已被 Prefill 计算掩盖）的前提下，白嫖了剩余全部 Tensor Core 算力来推进长 Prompt</strong>，同时把 Decode 的最大 ITL 严格封顶在 $T_{\text{step}}(B)$ 内。</p>
+</div>
+<h3 id="22-async-schedulingcpu-调度与-gpu-执行的流水线重叠">2.2 Async Scheduling：CPU 调度与 GPU 执行的流水线重叠</h3>
+<p>即便隔离了 API Server，同步模式下 <code>EngineCore.step()</code> 仍存在串行气泡：CPU 必须等待 step $N$ 的 GPU 采样结果返回，才知道新生成的 <code>token_id</code> 是什么、有没有命中 EOS，才能开始调度 step $N+1$。</p>
+<p>vLLM V1 通过 <code>AsyncScheduler</code>（<code>vllm/v1/core/sched/async_scheduler.py</code>）与 <code>EngineCore.step_with_batch_queue()</code>（<code>vllm/v1/engine/core.py</code> L774–860）把 CPU 调度和 GPU 执行彻底重叠。其核心机制是<strong>占位符（Placeholder）推进</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># vllm/v1/core/sched/async_scheduler.py (L18-56)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">AsyncScheduler</span>(<span class="hljs-title class_ inherited__">Scheduler</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_update_after_schedule</span>(<span class="hljs-params">self, scheduler_output: SchedulerOutput</span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-built_in">super</span>()._update_after_schedule(scheduler_output)
+        spec_decode_tokens = scheduler_output.scheduled_spec_decode_tokens
+        spec_token_placeholders = [-<span class="hljs-number">1</span>] * scheduler_output.num_spec_tokens_to_schedule
+        <span class="hljs-keyword">for</span> req_id <span class="hljs-keyword">in</span> scheduler_output.num_scheduled_tokens:
+            request = <span class="hljs-variable language_">self</span>.requests[req_id]
+            <span class="hljs-keyword">if</span> request.is_prefill_chunk:
+                <span class="hljs-keyword">continue</span>
+            cur_num_spec_tokens = <span class="hljs-built_in">len</span>(spec_decode_tokens.get(req_id, ()))
+            request.num_output_placeholders += (
+                <span class="hljs-variable language_">self</span>.num_sampled_tokens_per_step + cur_num_spec_tokens
+            )
+            request.num_output_placeholder_steps += <span class="hljs-number">1</span>
+            <span class="hljs-comment"># 占位符将在 Worker GPU 侧用上一步真实采样出的 token 原地覆盖</span>
+            request.spec_token_ids = spec_token_placeholders
+            request.next_decode_eligible_step = <span class="hljs-variable language_">self</span>.current_step + <span class="hljs-variable language_">self</span>.decode_stagger
+</code></pre>
+<p>整个异步流水线如何闭环？</p>
+<ol>
+<li>在 <code>step_with_batch_queue()</code> 中，维护一个长度为 <code>batch_queue_size</code> 的双端队列 <code>self.batch_queue</code>（存放 <code>(sample_future, scheduler_output, exec_future)</code>）。</li>
+<li>只要队列未满（<code>len(batch_queue) &lt; batch_queue_size</code>），CPU 不等待 step $N$ 返回，而是直接认为 step $N$ 会产出 <code>num_sampled_tokens_per_step + cur_num_spec_tokens</code> 个新 token，累加到 <code>request.num_output_placeholders</code>，并立即调度 step $N+1$、异步下发 <code>execute_model(..., non_block=True)</code> 与 <code>sample_tokens(..., non_block=True)</code>。</li>
+<li>GPU Worker 端在执行 step $N+1$ 的输入准备前，通过 GPU 侧的异步缓冲把 step $N$ 刚采样出的真实 token ID 直接填入 step $N+1$ 对应的输入槽位（无需 CPU 同步回传！）。</li>
+<li>在流水线并行（$\text{PP} > 1$）下，<code>self.decode_stagger = pipeline_parallel_size</code> 强制同一条请求两次 Decode 至少间隔 $\text{PP}$ 个 microbatch step，完美消除 PP 气泡。</li>
+</ol>
+<hr>
+<h2 id="step-3-混合注意力与统一物理页池hybrid-kv-cache-manager"><span class="step-badge">Step 3</span> 混合注意力与统一物理页池：Hybrid KV Cache Manager</h2>
+<h3 id="31-为什么-nano-vllm-的同构-blockmanager-无法支撑现代混合模型">3.1 为什么 Nano-vLLM 的同构 BlockManager 无法支撑现代混合模型</h3>
+<p><code>nanovllm/engine/block_manager.py</code> 假设模型所有 Transformer 层都是相同的 Full Attention：一个 <code>block_id</code> 对应所有 $L$ 层里的一整片 KV 显存，长度与序列长度线性同步增长。但现代主流模型早已打破“全层同构”假设：</p>
+<ul>
+<li><strong>Sliding Window + Full Attention</strong>：Gemma-2（1 SWA : 1 Full）、Gemma-3-27B（52 SWA : 10 Full）、Ministral；SWA 层只需保留最近 <code>sliding_window_size</code> 个 token 的 KV，滑出窗口的旧 block 必须立即回收，否则显存会被白白锁死。</li>
+<li><strong>Chunked Local + Full Attention</strong>：Llama-4（3 Local : 1 Full）。</li>
+<li><strong>Mamba / SSM + Full Attention</strong>：Bamba、Minimax；Mamba 层的循环状态（conv state + ssm state）不随序列长度线性增长，但其单 token 状态字节数远大于 Attention 层的单 token KV 字节数。</li>
+<li><strong>MLA（Multi-Head Latent Attention）与 Cross-Attention</strong>：DeepSeek-V2/V3 仅缓存压缩后的低秩潜在向量 $c_t^{KV}$（<code>MLAAttentionSpec</code>），而多模态编码器-解码器模型需要跨注意力缓存（<code>CrossAttentionManager</code>）。</li>
+</ul>
+<h3 id="32-三层架构与-kv-cache-groups-页大小统一算法">3.2 三层架构与 KV Cache Groups 页大小统一算法</h3>
+<p>阅读 <code>docs/design/hybrid_kv_cache_manager.md</code>、<code>vllm/v1/core/kv_cache_coordinator.py</code> 与 <code>single_type_kv_cache_manager.py</code>，vLLM V1 将 KV 管理重构为清晰的三层架构，并全部共享<strong>同一个物理块池 <code>BlockPool</code></strong>：</p>
+<ol>
+<li><strong><code>KVCacheManager</code></strong>：对 <code>Scheduler</code> 暴露的统一入口。</li>
+<li><strong><code>KVCacheCoordinator</code></strong>：根据配置自动实例化三个子类之一：
+<ul>
+<li><code>KVCacheCoordinatorNoPrefixCache</code>（关闭前缀缓存时）；</li>
+<li><code>UnitaryKVCacheCoordinator</code>（仅 1 个 KV Cache Group，无需跨组求交）；</li>
+<li><code>HybridKVCacheCoordinator</code>（含 1 个 Full Attention 组 + 另一类高效注意力组，负责前缀命中求交与跨组分配）。</li>
+</ul>
+</li>
+<li><strong><code>SingleTypeKVCacheManager</code></strong>：每个 KV Cache Group 对应一个专用管理器实例，包括 <code>FullAttentionManager</code>、<code>SlidingWindowManager</code>、<code>ChunkedLocalAttentionManager</code>、<code>MambaManager</code>、<code>CrossAttentionManager</code> 等。</li>
+</ol>
+<p>为了能从同一个 <code>BlockPool</code> 分配出任意层类型的块，所有 <strong>KV Cache Group 必须拥有完全相同的物理页大小（<code>page_size</code>）</strong>，同时同一 Group 内的所有层必须具有相同注意力类型（从而共享同一份 <code>block_ids</code> 列表，极大减少分配器调用次数）。</p>
+<div class="formula-card"><p><strong>Hybrid KV Cache 统一页大小（Page Size）的分组与对齐公式</strong>
+设每层单 token 的 KV 字节数为 $h_{\text{kv}}$（<code>kv_hidden_size</code>），单组包含 $m$ 层，逻辑块大小为 $b$（<code>block_size</code>），则每组物理页大小为：</p>
+<p>\[\text{page\_size} = m \times b \times h_{\text{kv}}\]</p>
+<ul>
+<li><strong>规整比例分组（Case 2）</strong>：如 20 层 SWA + 10 层 Full（比例 2:1），取 $m = \gcd(20, 10) = 10$，划分为 3 个 Group（1 个 Full Group + 2 个 SWA Group），底层仅开辟 $m = 10$ 块物理缓冲张量 <code>KVCacheTensor[0..9]</code>，每个 <code>KVCacheTensor</code> 被 3 层（如 <code>full.0</code>, <code>sw.0</code>, <code>sw.10</code>）通过不同的 <code>block_id</code> 偏移共享！</li>
+<li><strong>非规整比例启发式分组（Case 3，如 Gemma-3-27B 的 52 SWA + 10 Full）</strong>：若按 $\gcd(52,10)=2$ 会产生 31 个碎组导致调度开销飙升。vLLM V1 取 $m = \min(52, 10) = 10$，划分出 1 个 Full Group + 5 个满载 SWA Group + 1 个含 <code>2 SWA + 8 padding layers</code> 的尾组（共 7 组），用极小的可控 padding 换取 4.4 倍的组数压缩。</li>
+<li><strong>异构隐藏维对齐（Case 4，Mamba + Full Attention）</strong>：因为单层 Mamba 状态尺寸 $S_{\text{mamba}}$ 远大于 Attention 单 token KV 尺寸 $h_{\text{att}}$，算法调大 Attention 的 <code>block_size</code> $b_{\text{att}}$ 直至满足：</li>
+</ul>
+<p>\[b_{\text{att}} \times h_{\text{att}} \ge S_{\text{mamba}}\]</p>
+<p>随后将 Mamba 层状态零填充至 $b_{\text{att}} \times h_{\text{att}}$，再套用 Case 3 分组。同时 <code>HybridKVCacheCoordinator</code> 要求所有参与前缀缓存的组满足 <code>group.block_size % hash_block_size == 0</code>（<code>kv_cache_coordinator.py</code> L618–624），且调度粒度 <code>scheduler_block_size</code> 取所有组 <code>block_size</code> 的最小公倍数（LCM）。</p>
+</div>
+<h3 id="33-混合前缀缓存求交与三层淘汰队列">3.3 混合前缀缓存求交与三层淘汰队列</h3>
+<p>当 Full Attention 与 SWA / Mamba 共存时，前缀缓存命中规则完全不同：</p>
+<ul>
+<li><strong>Full Attention</strong> 要求从第 0 个 block 到第 $k$ 个 block <strong>全部命中</strong>，因此<strong>从左向右扫描</strong>，遇 miss 即停，得到最大全注意力命中前缀 $L_{\text{full}}$。</li>
+<li><strong>Sliding Window / Mamba</strong> 只需窗口尾部最后 <code>sliding_window_size - 1</code> 个 token（或边界处的 Mamba 循环状态快照）在缓存中即可继续向后推理，哪怕更早的块已被淘汰！因此 <code>HybridKVCacheCoordinator</code> 先用 Full Attention 算出上界 $L_{\text{full}}$，再让 SWA / Mamba <strong>从 $L_{\text{full}}$ 出发从右向左扫描</strong>，找到第一个满足窗口完整命中的位置即提前退出——如果 $L_{\text{full}} = 0$，无需做任何 SWA 反向扫描。</li>
+</ul>
+<p>在块淘汰策略上，<code>BlockPool</code> 里的 <code>FreeKVCacheBlockQueue</code> 并非简单的单一 LRU，而是<strong>三层优先级淘汰队列</strong>：</p>
+<ol>
+<li>队头：<strong>Uncached blocks</strong>（无哈希的脏块，最先复用）；</li>
+<li>中段：<strong>Deprioritized FIFO tier</strong>（如多轮对话中 Mamba 产生新 checkpoint 后，比前两轮更老的过期状态 $t-2, t-3, \dots$ 会被降级到此层，保留哈希以备回溯，但优先于正常缓存被淘汰，同时保留 $t-1$ 在正常 LRU 中供单步回滚）；</li>
+<li>队尾：<strong>Normal LRU-cached blocks</strong>（活跃的 Full Attention 与最新状态缓存，最后淘汰）。</li>
+</ol>
+<hr>
+<h2 id="step-4-分段-cuda-graph-与-torchcompile-融合"><span class="step-badge">Step 4</span> 分段 CUDA Graph 与 <code>torch.compile</code> 融合</h2>
+<h3 id="41-为什么-static-full-cuda-graph-搞不定-chunked-prefill">4.1 为什么 Static Full CUDA Graph 搞不定 Chunked Prefill</h3>
+<p>在 <code>nanovllm/engine/model_runner.py</code> 中，CUDA Graph 只能覆盖<strong>纯 Decode 阶段</strong>（每个请求固定 1 token，提前捕获 <code>bs = [1, 2, 4, 8, 16, ..., 512]</code>）；一旦进入 Prefill，就必须退回 PyTorch Eager 模式。但在 vLLM V1 的 Unified Chunked Prefill 下，<strong>几乎每一步都是 Prefill Chunk + Decode 混合的变长 Batch</strong>！Attention 算子（FlashAttention / FlashInfer）的元数据和内部切分随每个请求的 <code>query_len</code>、<code>seq_len</code> 与 <code>block_table</code> 动态变化，若强行捕获整图（Full CUDA Graph），要么必须对请求数和查询长度做严格 Padding，要么根本无法捕获。</p>
+<h3 id="42-piecewise-cuda-graph-torchcompile-的解耦艺术">4.2 Piecewise CUDA Graph + <code>torch.compile</code> 的解耦艺术</h3>
+<p>检查 <code>vllm/v1/worker/gpu/cudagraph_utils.py</code>，vLLM V1 引入了 <code>CudaGraphManager</code>、<code>ModelCudaGraphManager</code> 与精细的 <code>BatchExecutionDescriptor</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># vllm/v1/worker/gpu/cudagraph_utils.py (L74-89)</span>
+<span class="hljs-meta">@dataclass(<span class="hljs-params">frozen=<span class="hljs-literal">True</span></span>)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">BatchExecutionDescriptor</span>:
+    cg_mode: CUDAGraphMode
+    num_tokens: <span class="hljs-built_in">int</span>
+    num_reqs: <span class="hljs-built_in">int</span> | <span class="hljs-literal">None</span>  <span class="hljs-comment"># None means no request padding is needed (PIECEWISE graphs)</span>
+    uniform_token_count: <span class="hljs-built_in">int</span> | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+    max_query_len: <span class="hljs-built_in">int</span> | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+    num_active_loras: <span class="hljs-built_in">int</span> = <span class="hljs-number">0</span>
+    <span class="hljs-comment"># Number of microbatches the batch is split into (DBO). 1 means no splitting.</span>
+    num_ubatches: <span class="hljs-built_in">int</span> = <span class="hljs-number">1</span>
+</code></pre>
+<p>vLLM V1 的核心洞察是：<strong>Transformer 前向计算中 90% 以上的算子（RMSNorm、QKV Linear、RoPE、O-Proj、SwiGLU MLP、Residual Add）都是纯粹的 Token-wise 操作，只取决于总 token 数 $T$，完全不关心这些 token 来自几条请求、是 Prefill 还是 Decode！</strong> 唯一依赖变长请求元数据的是中间的 Attention 算子。</p>
+<p>因此，vLLM V1 通过 <code>@support_torch_compile</code>（<code>TorchCompileWithNoGuardsWrapper</code>）或无需编译器的 <code>BreakableCUDAGraphWrapper</code>（<code>VLLM_USE_BREAKABLE_CUDAGRAPH=1</code>），<strong>在 Attention 算子处插入图切分点（Graph Break）</strong>：</p>
+<ul>
+<li><strong>非 Attention 子图</strong>：用 <code>torch.compile</code> 做一次符号形状（Symbolic Shape）融合编译（消除零碎的 Elementwise kernel 发射，如融合 RMSNorm + Quantization / Residual），并按分桶的 <code>num_tokens</code>（如 1, 2, 4, 8, ..., 512, 1024）捕获为 <strong>Piecewise CUDA Graph</strong>。由于 <code>desc.num_reqs = None</code>，<strong>完全不需要对请求数做 Padding</strong>，任意 Prefill + Decode 混合批只要总 token 数落在桶内就能命中！</li>
+<li><strong>Attention 算子本身</strong>：在两个 Piecewise CUDA Graph 之间以 Eager 模式极速发射单个融合 Attention Kernel，自由读取当前步的动态 <code>attn_metadata</code>。</li>
+<li><strong>纯 Decode 极速路径（<code>FULL</code> 模式）</strong>：对于均匀 Decode 批（<code>uniform_token_count = q</code>，例如普通解码 $q=1$ 或固定 $K$ 步投机验证 $q=1+K$）或变长投机解码（<code>varlen_decode</code>），当 Attention 后端支持静态元数据缓冲区（如 FA3 / FlashInfer CUDA Graph wrapper）时，直接命中端到端 <strong>Full CUDA Graph</strong>，连 Attention 发射开销也彻底归零。</li>
+</ul>
+<p>看 <code>CudaGraphManager.capture()</code>（<code>cudagraph_utils.py</code> L476–543）中一个非常巧妙的显存复用细节：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># vllm/v1/worker/gpu/cudagraph_utils.py (L476-481)</span>
+<span class="hljs-comment"># Capture in order: PIECEWISE first, then FULL. FULL graphs no wider</span>
+<span class="hljs-comment"># than the widest PIECEWISE graph fit in its already allocated</span>
+<span class="hljs-comment"># buffers in the graph pool.</span>
+<span class="hljs-keyword">for</span> mode <span class="hljs-keyword">in</span> [CUDAGraphMode.PIECEWISE, CUDAGraphMode.FULL]:
+    ...
+    descs.sort(key=<span class="hljs-keyword">lambda</span> d: d.num_tokens, reverse=<span class="hljs-literal">True</span>)
+</code></pre>
+<p>先按 <code>num_tokens</code> <strong>从大到小</strong>捕获 <code>PIECEWISE</code> 图，再捕获 <code>FULL</code> 图，且全程共享同一个全局内存池 <code>self.pool = current_platform.get_global_graph_pool()</code>。最大的图先把所需的峰值中间激活显存划进内存池，后续所有较小的 Piecewise 图和 Full 图全部零新增显存复用这块池空间！</p>
+<hr>
+<h2 id="step-5-投机解码speculative-decoding与结构化输出structured-output"><span class="step-badge">Step 5</span> 投机解码（Speculative Decoding）与结构化输出（Structured Output）</h2>
+<h3 id="51-投机解码如何零入侵融入-v1-调度器">5.1 投机解码如何“零入侵”融入 V1 调度器</h3>
+<p>Decode 阶段是典型的 HBM 内存带宽受限（Memory-Bound）：batch size 较小时，每次读一遍几十 GB 模型权重只算 1 个 token，Tensor Core 算力利用率不足 5%。<strong>投机解码</strong>用一个极轻量的草稿器（Drafter）先一口气猜出 $K$ 个草稿 token，再让目标大模型（Target Model）在<strong>一次前向传播</strong>中并行验证这 $1 + K$ 个位置（1 个已确认 token + $K$ 个草稿 token）。</p>
+<div class="formula-card"><p><strong>投机解码期望加速比推导</strong>
+设每个草稿 token 被目标模型独立接受的概率为 $\alpha \in (0, 1)$，草稿步数为 $K$。在标准无损拒绝采样（Rejection Sampling）下，单次验证至少产出 1 个 bonus/修正 token，最多产出 $K+1$ 个 token，期望接受总 token 数为几何级数截断和：</p>
+<p>\[\mathbb{E}[\tau] = 1 + \alpha + \alpha^2 + \dots + \alpha^K = \frac{1 - \alpha^{K+1}}{1 - \alpha}\]</p>
+<p>设目标模型验证 1 次耗时 $T_{\text{verify}}(K) \approx T_{\text{target}}$（在带宽受限区几乎与 $K$ 无关），草稿器生成 $K$ 个 token 耗时 $K \cdot c_{\text{draft}} \cdot T_{\text{target}}$，则净加速比为：</p>
+<p>\[S(K, \alpha) = \frac{\mathbb{E}[\tau]}{1 + K \cdot c_{\text{draft}}} = \frac{1 - \alpha^{K+1}}{(1 - \alpha)(1 + K \cdot c_{\text{draft}})}\]</p>
+<p>例如 EAGLE-3 / MTP 达到 $\alpha = 0.8$、$K = 4$、$c_{\text{draft}} = 0.05$ 时，$\mathbb{E}[\tau] \approx 3.36$，单步延迟仅增 $20\%$，实现约 <strong>$2.8\times$ 的无损 Decode 加速</strong>。</p>
+</div>
+<p>在 vLLM V0 时代，投机解码需要一套极其复杂的独立 <code>SpecDecodeWorker</code> 包装器；而在 <strong>vLLM V1</strong> 中，由于调度器只认 <code>num_tokens_with_spec = len(prompt) + len(output) + len(spec_token_ids)</code>，<strong>投机验证在调度器眼里和普通的 Chunked Prefill 没有任何本质区别——不过是给该请求多分配了 $K$ 个待计算 token 和对应的 KV 块！</strong></p>
+<p>看 <code>vllm/v1/core/sched/scheduler.py</code>（L1042–1057）的核心代码，简洁到令人惊叹：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># vllm/v1/core/sched/scheduler.py (L1042-1057)</span>
+<span class="hljs-keyword">if</span> request.spec_token_ids:
+    num_scheduled_spec_tokens = (
+        num_new_tokens
+        + request.num_computed_tokens
+        - request.num_tokens
+        - request.num_output_placeholders
+    )
+    <span class="hljs-keyword">if</span> num_scheduled_spec_tokens &gt; <span class="hljs-number">0</span>:
+        spec_token_ids = request.spec_token_ids
+        <span class="hljs-keyword">if</span> <span class="hljs-built_in">len</span>(spec_token_ids) &gt; num_scheduled_spec_tokens:
+            spec_token_ids = spec_token_ids[:num_scheduled_spec_tokens]
+        scheduled_spec_decode_tokens[request.request_id] = spec_token_ids
+    request.spec_token_ids = []
+</code></pre>
+<p>在 Worker 侧（<code>vllm/v1/worker/gpu/spec_decode/</code>），vLLM V1 抽象出了统一的 <code>BaseSpeculator</code> / <code>DraftModelSpeculator</code> 接口（<code>speculator.py</code>），原生支持四大类草稿器：</p>
+<ul>
+<li><strong>N-gram 匹配</strong>（<code>NgramGPUSpeculator</code>）：零额外显存、纯 GPU 侧前缀匹配，极适合代码补全与 RAG 摘要；</li>
+<li><strong>EAGLE / EAGLE-3</strong>（<code>EagleSpeculator</code>）：复用目标模型提取的 <code>last_hidden_states</code> 与多层 <code>aux_hidden_states</code> 进行轻量自回归草稿预测；</li>
+<li><strong>MTP（Multi-Token Prediction）</strong>（<code>MTPSpeculator</code>）：直接加载 DeepSeek-V3 等模型原生训练的 MTP 预测头；</li>
+<li><strong>无损拒绝采样与自适应验证</strong>（<code>RejectionSampler</code> in <code>rejection_sampler.py</code> + <code>OnlineAcceptanceEstimator</code>）：支持严格分布等价的拒绝采样、Block Verification 及动态调节草稿长度（<code>enable_adaptive_verification</code>）。</li>
+</ul>
+<h3 id="52-bitmask-约束解码与-gpu-重叠计算structured-output">5.2 Bitmask 约束解码与 GPU 重叠计算（Structured Output）</h3>
+<p>生产级 Agent / Tool Calling 广泛要求模型严格输出合法 JSON Schema 或正则文法。如果每次生成都在 Python 侧遍历 150K 词表做正则匹配，延迟会直接爆炸。</p>
+<p>vLLM V1 在 <code>vllm/v1/structured_output/__init__.py</code> 中通过 <code>StructuredOutputManager</code> 构建了一套零停顿的位掩码（Bitmask）管线：</p>
+<ol>
+<li><strong>后台异步文法编译</strong>：请求到达时，<code>grammar_init()</code> 将 JSON Schema / EBNF 编译任务提交到 CPU 线程池 <code>self.executor</code>（<code>ThreadPoolExecutor</code>，最多半数 CPU 核），支持 <code>XgrammarBackend</code>、<code>GuidanceBackend</code>、<code>OutlinesBackend</code> 三大 C++/Rust 高性能后端。编译期间请求暂留等待状态，绝不阻塞 EngineCore 主循环。</li>
+<li><strong>与 GPU 前向传播完美重叠</strong>：看 <code>EngineCore.step()</code>（<code>vllm/v1/engine/core.py</code> L725–730）的三行绝妙编排：<pre><code class="hljs language-python"><span class="hljs-comment"># vllm/v1/engine/core.py (L725-730)</span>
+future = <span class="hljs-variable language_">self</span>.model_executor.execute_model(scheduler_output, non_block=<span class="hljs-literal">True</span>)
+grammar_output = <span class="hljs-variable language_">self</span>.scheduler.get_grammar_bitmask(scheduler_output)
+<span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.log_error_detail(scheduler_output):
+    model_output = <span class="hljs-variable language_">self</span>._wait_for_output(future)
+    <span class="hljs-keyword">if</span> model_output <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+        model_output = <span class="hljs-variable language_">self</span>.model_executor.sample_tokens(grammar_output)
+</code></pre>
+GPU 正在跑几十层 Transformer 前向计算的同时，CPU 并行执行 <code>get_grammar_bitmask()</code>（当 batch 超过 <code>fill_bitmask_parallel_threshold = 128</code> 时还启用多线程池 <code>executor_for_fillmask</code>），把合法词表压缩进 <code>int32</code> 位掩码张量 <code>_grammar_bitmask</code>（每 token 仅占 1 bit，通过 <code>row[token_id &gt;&gt; 5]</code> 和 <code>1 &lt;&lt; (token_id &amp; 31)</code> 精确操作，150K 词表每条请求不到 19 KB！）。前向算完 logits 后，GPU 采样内核直接按位屏蔽非法 token（置为 $-\infty$）。</li>
+<li><strong>推理模型（Reasoning）与投机解码的协同</strong>：面对带 <code>&lt;think&gt;...&lt;/think&gt;</code> 思考链的模型，<code>_get_constraint_bounds()</code> 在思考阶段放行全部 token，仅屏蔽会意外触发非法首字符的隐式结束符（<code>_masked_reasoning_ends</code>），一旦检测到思考结束立即无缝切入文法状态机；面对投机解码，<code>trim_spec_tokens()</code> 会在调度前直接截断不符合文法的草稿后缀，避免把必然被拒的 token 送进 GPU 浪费算力。</li>
+</ol>
+<hr>
+<h2 id="step-6-pd-分离架构与分层-kv-offloading"><span class="step-badge">Step 6</span> PD 分离架构与分层 KV Offloading</h2>
+<h3 id="61-为什么-chunked-prefill-仍不是终极解">6.1 为什么 Chunked Prefill 仍不是终极解？</h3>
+<p>即使有了 Chunked Prefill，把 Prefill 与 Decode 放在同一组 GPU 上（Colocated）依然存在两个根本矛盾：</p>
+<ol>
+<li><strong>硬件配比冲突</strong>：Prefill 是 <strong>Compute-Bound</strong>，适合小 TP（减少通信）、高算力配置；Decode 是 <strong>Memory-Bandwidth-Bound</strong>，为了放大并发 Batch Size 和 KV 容量，往往需要大 DP/EP 或高 HBM 带宽配置。混部迫使两者共用一套并行切分。</li>
+<li><strong>尾延迟耦合</strong>：长上下文突发流量涌入时，即便切块，Decode 的 ITL 仍会被持续拉高 2–3 倍。</li>
+</ol>
+<p><strong>PD 分离（Disaggregated Prefill-Decode）</strong> 将集群拆分为专职 Prefill 实例池（<strong>P</strong>，<code>kv_producer</code>）与专职 Decode 实例池（<strong>D</strong>，<code>kv_consumer</code>）：P 算完 Prompt 的 KV Cache 后，直接通过 RDMA（InfiniBand / RoCE / NVLink）把物理块零拷贝传输到 D 的 HBM 中，D 跳过全部 Prefill 直接开始流式 Decode。</p>
+<h3 id="62-kvconnector-钩子与-nixl-kv-cache-租约lease-renewal协议">6.2 <code>KVConnector</code> 钩子与 NIXL KV Cache 租约（Lease Renewal）协议</h3>
+<p>在 Worker 侧，<code>vllm/v1/worker/gpu/kv_connector.py</code> 定义了 <code>KVConnector</code> / <code>ActiveKVConnector</code> 生命周期接口：</p>
+<ul>
+<li>初始化时调用 <code>register_kv_caches(kv_caches_dict)</code> 向底层传输引擎（如 NVIDIA <strong>NIXL</strong>）注册 GPU HBM 显存区域以支持 RDMA Direct 访问；</li>
+<li>每步前向之前 <code>pre_forward()</code> 绑定调度器发来的 <code>kv_connector_metadata</code>，同步加载走 <code>_start_load_kv()</code>，异步加载则推迟到前向之后以避开关键路径；</li>
+<li>后台/每步轮询（<code>_POLL_INTERVAL_S = 0.0004</code> s）收集 <code>KVConnectorOutput</code>（含 <code>finished_sending</code>、<code>finished_recving</code>、<code>failed_recving</code>、<code>invalid_block_ids</code>）并汇报给调度器释放块或触发状态转移。</li>
+</ul>
+<p>然而，在真实生产分布式环境中，P 算完 Prefill 后必须先“钉住（Pin）”这些 KV 块等 D 来拉取。这里潜伏着一个极经典的分布式系统难题（详见 <code>docs/design/nixl_kv_cache_lease.md</code>）：</p>
+<ul>
+<li><strong>超时设太大（旧默认 480s）</strong>：一旦某个 D 实例宕机，P 会把几 GB 的“僵尸块”死死锁住长达 8 分钟，导致 P 显存枯竭。</li>
+<li><strong>超时设太小</strong>：一旦 D 遇到流量洪峰，请求在 D 的 <code>waiting</code> 队列排了 40 秒才被调度，P 早已提前释放了块，导致拉取失败、被迫重算。</li>
+</ul>
+<p>vLLM V1 的解法是<strong>基于心跳的按请求租约续期（Per-Request Lease Renewal）+ 过期读防护（Stale Read Protection）</strong>：</p>
+<ol>
+<li><strong>短初始租约 + 批量心跳续期</strong>：P 完成 Prefill 后仅授予 <code>kv_lease_duration = 30s</code> 的短租约。请求<strong>一进入 D 的调度器</strong>（通过 <code>NixlConnectorScheduler.on_new_request()</code>，而非等到被调度执行！），D 就按 <code>remote_engine_id</code> 分组，在每步前向循环内（避免多线程锁复杂度）按 <code>interval = duration // 6</code>（约 5s）的节流频率，复用 NIXL 原生通知通道（<code>send_notif</code> / <code>get_new_notifs</code>，前缀 <code>&quot;HB:&quot;</code>）发送一条批量心跳消息。P 收到后按 <code>max(old_expiry, now + lease_extension)</code> 将租约延长 <code>duration * 2 // 3</code>（约 20s）。若 D 宕机，约 20s 内 P 即可秒级回收显存；若 D 只是过载排队，心跳可无限保活。</li>
+<li><strong>Stale Read Protection（防止静默读脏数据）</strong>：如果路由代理（Router）在 P 完成后把请求扣留了超过 30 秒才转发给 D，期间无人发心跳，P 已经把这些物理块复写成了<strong>其他请求</strong>的 KV 或 Mamba SSM 状态——而底层 RDMA Read 根本不会报错，直接把脏数据读进 D 导致乱码或 <code>NaN</code> logits！为此，P 在 <code>kv_transfer_params</code> 中导出 <code>remote_blocks_expiry_time</code>（P 的 <code>perf_counter</code> 域）与 <code>remote_lease_extension</code>。D 利用握手阶段测得的双机时钟偏移（clock offset）将到期时间重基准化到本地时钟，并在本地精确模拟 P 的续租规则；<strong>无论是在发起 RDMA 读之前，还是在读完成瞬间</strong>，只要剩余时间落在安全边界（5s 或 <code>duration / 6</code>）以内，D 立即拒绝或丢弃该传输（上报 <code>failed_recving</code>，按 <code>kv_load_failure_policy</code> 决定报错 <code>fail</code> 还是本地重算 <code>recompute</code>）。</li>
+</ol>
+<h3 id="63-多级-kv-offloadinghbm-cpu-ram-nvme远端存储">6.3 多级 KV Offloading（HBM → CPU RAM → NVMe/远端存储）</h3>
+<p>当单机 HBM 容量装不下长上下文多轮对话的 Prefix Cache 时，<code>vllm/v1/kv_offload/</code>（<code>base.py</code>, <code>cpu/</code>, <code>fs/</code>, <code>tiering/</code>）提供了统一的分层卸载抽象：</p>
+<ul>
+<li>使用紧凑的 <code>OffloadKey = block_hash + group_idx.to_bytes(4, &quot;big&quot;)</code>（<code>base.py</code> L36–41），故意将 <code>(hash, group_id)</code> 打包成单个 <code>bytes</code> 对象而非 Python <code>tuple</code>，以消除数百万级缓存键带来的 Python GC 扫描开销；</li>
+<li>通过 <code>Medium</code>（<code>CPU</code> / <code>STORAGE</code>）与 <code>Locality</code>（<code>LOCAL</code> / <code>REMOTE</code>）以及按请求的 <code>TierFilter</code> 统一编排本地 DRAM、GPUDirect Storage（<code>fs/gds</code>）与分布式对象/P2P 缓存层（<code>tiering/obj</code>, <code>tiering/p2p</code>），把冷前缀异步卸载到更便宜的大容量介质并在命中时预取回 HBM。</li>
+</ul>
+<hr>
+<h2 id="step-7-moe-与大规模分布式并行dpepmodular-kerneldbo-与-eplb"><span class="step-badge">Step 7</span> MoE 与大规模分布式并行：DP+EP、Modular Kernel、DBO 与 EPLB</h2>
+<h3 id="71-为什么超大-moe-必须从-tp-转向-dp-attention-ep-experts">7.1 为什么超大 MoE 必须从 TP 转向 DP Attention + EP Experts</h3>
+<p>在 <code>nano-vllm</code> 中，所有并行都是 Tensor Parallelism（TP）。对于 671B 参数、256 专家（每 token 仅激活 8 专家）的 DeepSeek-V3 类 MoE 模型，若跨 32 卡硬做 TP=32：</p>
+<ul>
+<li>每层都要做 2 次跨机 32 卡 AllReduce，网络延迟成为致命瓶颈；</li>
+<li>注意力头数（尤其是 MLA 的共享潜在维度 $c_t^{KV}$）无法按 32 路无损切分，导致每张卡被迫<strong>复制 32 份完全相同的 KV Cache</strong>，白白浪费 $32\times$ 显存！</li>
+</ul>
+<p>生产级 vLLM V1 采用 <strong>DP Attention + EP Experts（DP+EP）</strong> 架构：</p>
+<ul>
+<li><strong>Attention 部分走 Data Parallelism（DP）</strong>：每个 DP rank 独立运行自己的 <code>DPEngineCoreProc</code>（<code>core.py</code> L2691），服务不同的用户请求批次，<strong>KV Cache 完全不冗余</strong>，总 KV 吞吐随 DP 线性扩展；</li>
+<li><strong>MoE FFN 部分走 Expert Parallelism（EP）</strong>：256 个专家均匀分散在全部 $\text{DP} \times \text{TP}$ 张卡上，每卡只存 $256 / \text{EP}$ 个专家权重，通过高速 <strong>All2All Dispatch / Combine</strong> 把各 DP rank 的 token 动态路由到目标专家所在 GPU，算完再路由回原 DP rank。</li>
+</ul>
+<h3 id="72-fusedmoemodularkernel-三段式解耦与通信隐藏">7.2 <code>FusedMoEModularKernel</code> 三段式解耦与通信隐藏</h3>
+<p>阅读 <code>docs/design/fused_moe_modular_kernel.md</code>，不同硬件、量化精度（FP8 / NVFP4 / BF16）与 All2All 后端（DeepEP 高吞吐 Prefill 核 vs DeepEP 低延迟 Decode 核）的笛卡尔积会导致代码组合爆炸。vLLM V1 用 <code>FusedMoEModularKernel</code> 将 MoE 前向严格解耦为三个正交组件：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># docs/design/fused_moe_modular_kernel.md (L99-126 架构骨架)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">FusedMoEModularKernel</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, DP_A</span>):
+        <span class="hljs-comment"># 1. 激活量化 + All2All Dispatch（支持 Contiguous (M,K) 或 Batched (E,max_tok,K)）</span>
+        Aq, A_scale, _, _, _ = <span class="hljs-variable language_">self</span>.prepare_finalize.prepare(DP_A, ...)
+        workspace13_shape, workspace2_shape, _, _ = <span class="hljs-variable language_">self</span>.fused_experts.workspace_shapes(...)
+        workspace_13 = torch.empty(workspace13_shape, ...)
+        workspace_2 = torch.empty(workspace2_shape, ...)
+        <span class="hljs-comment"># 2. 本地专家计算：Permute → W1 GEMM → Act+Mul → Quant → W2 GEMM → Unpermute</span>
+        fe_out = <span class="hljs-variable language_">self</span>.fused_experts.apply(Aq, A_scale, workspace_13, workspace_2, ...)
+        <span class="hljs-comment"># 3. 决定 TopK 加权归约在 Experts 内部做（NoOp）还是在 Finalize 中做，再执行 All2All Combine</span>
+        war_impl = <span class="hljs-variable language_">self</span>.fused_experts.finalize_weight_and_reduce_impl()
+        output = <span class="hljs-variable language_">self</span>.prepare_finalize.finalize(fe_out, war_impl, ...)
+        <span class="hljs-keyword">return</span> output
+</code></pre>
+<p>其底层针对 Prefill 与 Decode 区分了两种激活布局与通信核：</p>
+<ul>
+<li><strong>Contiguous / Standard 布局 <code>(M, K)</code></strong>（如 <code>DeepEPHTPrepareAndFinalize</code>）：面向高吞吐大 Batch（Prefill），需显式 Permute / Unpermute；</li>
+<li><strong>Batched 布局 <code>(num_local_experts, max_tokens, K)</code></strong> + <code>expert_num_tokens</code>（如 <code>DeepEPLLPrepareAndFinalize</code>）：面向低延迟小 Batch（Decode），All2All 直接将各专家 token 排布到固定槽位，省去 Permute/Unpermute，极适合捕获进 Full CUDA Graph。</li>
+</ul>
+<p>更妙的是 <code>prepare_no_receive()</code> 接口：它发出 All2All Dispatch 后不阻塞等待，而是返回一个 receiver 回调（thunk），允许引擎在等待跨机 All2All 网络传输的同时<strong>把 Shared Experts（共享专家）的计算完美穿插重叠进来</strong>！</p>
+<h3 id="73-dp-步调同步双微批重叠dbo与动态专家负载均衡eplb">7.3 DP 步调同步、双微批重叠（DBO）与动态专家负载均衡（EPLB）</h3>
+<p>DP+EP 引入了两个在单机 TP 中从未出现过的分布式系统难题：</p>
+<ol>
+<li>
+<p><strong>DP 跨卡同步与死锁避免（<code>vllm/v1/worker/gpu/dp_utils.py</code>）</strong>：
+既然 Attention 走各自独立的 DP 调度器，如果 Rank 0 这一步有 64 个 token、Rank 1 空闲有 0 个 token，Rank 0 冲进 MoE 层的 All2All 集合通信而 Rank 1 根本没进前向，整个集群立刻永久死锁！因此 <code>sync_cudagraph_and_dp_padding()</code>（<code>dp_utils.py</code> L49–229）在每一步前向之前，对一个 <strong><code>(7, dp_size)</code> 的 int32 CPU 张量</strong>做一次极轻量的 <code>get_dp_group().cpu_all_reduce_(tensor)</code>，一次性就七项状态达成全局共识并封装成 <code>DPSyncState</code>：</p>
+<ul>
+<li>第 0 行：<code>num_tokens</code>（若全为 0 则全部跳过；否则将空闲 rank 注入 dummy batch 并对齐到最大 <code>num_tokens</code>）；</li>
+<li>第 1 行：<code>cg_mode</code>（取所有 rank 的 <code>min</code>，只要任意 rank 必须走 <code>NONE</code> Eager，全体同步走 Eager）；</li>
+<li>第 2–3 行：<code>uniform_token_count</code> 与 <code>max_query_len</code>（确保所有 rank 选到兼容的 CUDA Graph 桶）；</li>
+<li>第 4–6 行：<code>allow_ubatching</code>（全体同意才开启微批）、<code>num_reqs</code> 与 <code>allow_skip_drafts</code>（全体无需草稿才跳过）。</li>
+</ul>
+</li>
+<li>
+<p><strong>双微批重叠（DBO, Dual-Batch Overlap，<code>vllm/v1/worker/gpu/ubatch_utils.py</code>）</strong>：
+即便用了共享专家掩盖部分通信，跨机 RDMA All2All 仍可能占满 30%–40% 的单步时间。当所有 DP rank 达成 <code>allow_ubatching</code> 共识且最小 rank 的 token 数超过阈值 <code>check_ubatch_thresholds()</code> 时，<code>UBatchRunner</code> 通过 <code>create_ubatch_slices()</code> 将当前 Batch 切分为 2 个微批（<code>num_ubatches = 2</code>），在独立通信优先级流（<code>dbo_comm_stream_priority</code>）上交替调度：<strong>Microbatch 0 做 All2All Dispatch/Combine 通信时，GPU SM 正在全力算 Microbatch 1 的 Attention / MoE GEMM</strong>，反之亦然，实现计算与通信的双向掩盖！</p>
+</li>
+<li>
+<p><strong>在线专家负载均衡（EPLB, Expert Parallel Load Balancing，<code>vllm/v1/worker/gpu/eplb_utils.py</code>）</strong>：
+真实流量下，MoE 路由分布极不均匀——少数“热门专家”可能承接数倍于平均值的 token，导致长尾木桶效应拖垮全集群吞吐。<code>EPLBController</code>（包装 <code>EplbState</code>）配合 <code>@step_eplb_after</code> 装饰器在每次前向中记录各逻辑专家的路由负载，周期性计算最优的<strong>冗余专家副本分配与物理-逻辑专家重排映射（<code>expanded_physical_to_logical</code>）</strong>，并通过后台异步线程 <code>start_async_loop()</code> 在不中断线上服务的前提下完成热专家跨卡复制与权重热迁移（并支持在 Elastic EP 扩缩容时用 <code>preserve_serving_state</code> 将预热写入重定向到 null block 保护线上 KV Cache）。</p>
+</li>
+</ol>
+<hr>
+<h2 id="全景对比nano-vllm-生产级-vllm-v1-工程权衡矩阵">全景对比：Nano-vLLM → 生产级 vLLM V1 工程权衡矩阵</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">演进维度</th>
+<th style="text-align:left">Nano-vLLM 教学基线</th>
+<th style="text-align:left">生产级 vLLM V1 核心实现</th>
+<th style="text-align:left">消除的核心瓶颈</th>
+<th style="text-align:left">引入的工程代价 / 权衡</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. 引擎进程模型</strong></td>
+<td style="text-align:left">单进程同步循环（<code>LLMEngine</code>）+ <code>pickle</code> SHM</td>
+<td style="text-align:left"><code>AsyncLLM</code> ↔ ZMQ (<code>DEALER</code>/<code>PUSH</code>) ↔ <code>EngineCoreProc</code> + <code>msgspec</code> + <code>freeze_gc_heap()</code></td>
+<td style="text-align:left">HTTP/分词/GC 与 GPU 争抢 Python GIL</td>
+<td style="text-align:left">引入进程间 IPC 序列化延迟与多进程生命周期管理（Watchdog / 故障容错）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. 调度与流水线</strong></td>
+<td style="text-align:left">Prefill 优先二分阶段；同步等待采样</td>
+<td style="text-align:left">统一 <code>token_budget</code> Chunked Prefill + <code>AsyncScheduler</code> 占位符 + <code>batch_queue</code></td>
+<td style="text-align:left">长 Prompt 冻结 Decode ITL；CPU 调度气泡</td>
+<td style="text-align:left">异步占位符增加了抢占丢弃与结构化输出延迟采样（<code>deferred_step</code>）的复杂度</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. KV 显存管理</strong></td>
+<td style="text-align:left">单一均质 <code>BlockManager</code>（仅 Full Attention）</td>
+<td style="text-align:left"><code>HybridKVCacheCoordinator</code> + <code>SingleTypeKVCacheManager</code> + 统一 <code>page_size</code> 物理池</td>
+<td style="text-align:left">SWA 内存泄漏、Mamba/MLA 异构状态无法混部</td>
+<td style="text-align:left">非规整层数比（如 Gemma-3-27B）与 Mamba 对齐会引入少量 Padding 显存浪费</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. 静态图与编译</strong></td>
+<td style="text-align:left">仅纯 Decode 静态 <code>CUDAGraph</code>；Prefill 全 Eager</td>
+<td style="text-align:left"><code>Piecewise</code> + <code>Full</code> CUDA Graph（<code>ModelCudaGraphManager</code>）+ <code>torch.compile</code></td>
+<td style="text-align:left">混合批与 Prefill 下的 Python Kernel 发射开销</td>
+<td style="text-align:left">启动期编译/捕获耗时增加；Elastic EP 扩容需 <code>release_graphs()</code> 重捕</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>5. 解码加速与约束</strong></td>
+<td style="text-align:left">无投机解码；仅纯温度 Gumbel 采样</td>
+<td style="text-align:left">调度器原生 <code>scheduled_spec_decode_tokens</code> + <code>Eagle</code>/<code>MTP</code>/<code>Ngram</code> + <code>StructuredOutputManager</code> 位掩码</td>
+<td style="text-align:left">小 Batch 带宽瓶颈（Memory-Bound）；合法 JSON 生成慢</td>
+<td style="text-align:left">草稿器占额外显存/算力；<code>enable_in_reasoning</code> 与投机需裁剪非法后缀</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>6. 集群拓扑与存储</strong></td>
+<td style="text-align:left">单机同构混部；仅 GPU HBM 缓存</td>
+<td style="text-align:left">PD 分离 + <code>NixlConnector</code> RDMA 零拷贝 + 租约心跳 + <code>kv_offload</code> 多级存储</td>
+<td style="text-align:left">TTFT 与 ITL 算力/带宽配比冲突；HBM 容量上限</td>
+<td style="text-align:left">需高速 RDMA 网络、跨节点时钟偏移估算与 Stale Read 防护机制</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>7. MoE 大规模并行</strong></td>
+<td style="text-align:left">纯 TP 切分（<code>Column</code>/<code>RowParallelLinear</code>）</td>
+<td style="text-align:left">DP+EP + <code>FusedMoEModularKernel</code> + <code>dp_utils</code> 7 行同步 + DBO 双微批 + <code>EPLBController</code></td>
+<td style="text-align:left">超大 MoE 的 TP AllReduce 墙、KV 冗余与热点专家长尾</td>
+<td style="text-align:left">全 DP 步调强耦合（空闲需跑 dummy batch）；EPLB 需要冗余专家显存预算</td>
+</tr>
+</tbody>
+</table></div>
+<div class="takeaway"><p><strong>架构演进的本质洞察</strong>：回看这七次跃迁，vLLM V1 并不是在 Nano-vLLM 上随意堆砌功能补丁，而是围绕三条一以贯之的系统公理展开重构——<strong>一切前向皆 Token 预算</strong>（统一了 Prefill、Decode、Chunked Prefill、Prefix Cache 与 Speculative Decoding）、<strong>一切状态皆统一物理页</strong>（用 <code>KVCacheGroup</code> 统一了 Full / SWA / Local / Mamba / MLA），以及<strong>一切 CPU/网络开销皆与 GPU 算力异步重叠</strong>（ZMQ 进程隔离、<code>AsyncScheduler</code>、Bitmask 重叠、<code>prepare_no_receive</code> 与 DBO）。</p>
+</div>
+<hr>
+<h2 id="系统设计思考题源码级自测">系统设计思考题（源码级自测）</h2>
+<details class="problem-details"><summary>思考题 1：在 Async Scheduling 模式下，为什么带 Structured Output 的请求可能会触发 <code>self.deferred_step</code> 而无法提前下发 <code>sample_tokens()</code>？</summary><div class="details-body"><p>查看 <code>vllm/v1/core/sched/async_scheduler.py</code>（L39–44）和 <code>vllm/v1/engine/core.py</code>（L815–834）：</p>
+<ol>
+<li>在普通无约束解码下，step $N+1$ 的 GPU 前向和采样都不需要 CPU 知道 step $N$ 的真实输出 token（Worker 端 GPU 缓冲区直接衔接即可），因此 CPU 可以在 step $N$ 还在 GPU 上跑时就把 step $N+1$ 的 <code>execute_model</code> <strong>和</strong> <code>sample_tokens</code> 一并异步下发。</li>
+<li>但对于启用了 Structured Output 的请求，文法状态机（如 XGrammar / Guidance 的自动机状态）维护在 <strong>CPU 侧的 <code>StructuredOutputManager</code></strong> 中。如果 <code>request.num_output_placeholders &gt; 0</code>，说明 step $N$ 产出的 token 还没有回到 CPU，文法状态机无法执行 <code>accept_tokens()</code> 向前推进一步，也就<strong>算不出 step $N+1$ 合法的 <code>grammar_bitmask</code></strong>！</li>
+<li>因此 <code>AsyncScheduler</code> 会把 <code>scheduler_output.pending_structured_output_tokens</code> 置为 <code>True</code>。<code>EngineCore.step_with_batch_queue()</code> 看到该标记后，<strong>仍会提前下发 <code>execute_model(..., non_block=True)</code> 让 GPU 先把几十层 Transformer 算完</strong>，但把采样阶段挂起在 <code>self.deferred_step = (scheduler_output, exec_future)</code>，等到 step $N$ 的结果返回、CPU 推进文法状态机并算出最新 bitmask 后，再立即执行 step $N+1$ 的 <code>sample_tokens(grammar_output)</code>——把同步代价降到了仅剩采样前的最小窗口。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 2：在 Gemma-3-27B（52 层 SWA + 10 层 Full Attention）与 Bamba（Mamba + Full Attention）模型中，Hybrid KV Cache Manager 的页大小对齐分别会产生怎样的显存 Padding 开销？</summary><div class="details-body"><p>依据 <code>docs/design/hybrid_kv_cache_manager.md</code> 的推导：</p>
+<ol>
+<li><strong>Gemma-3-27B（Case 3：非规整层数比）</strong>：
+<ul>
+<li>最小层数类型是 Full Attention（10 层），因此每个 <code>KVCacheGroup</code> 固定包含 $m = 10$ 层，底层分配 10 块 <code>KVCacheTensor</code> 缓冲。</li>
+<li>分组结果：Group 0（10 层 Full），Group 1–5（各 10 层 SWA，共 50 层），Group 6（2 层 SWA + <strong>8 个 Padding 空层</strong>）。</li>
+<li>注意 Padding 并不是按整模型 62 层算，而是只在分配给 Group 6 的 SWA 块上浪费 $8/10 = 80\%$！由于 SWA 只需极少的窗口块（如 <code>sliding_window_size = 1024</code> 远小于长上下文的 64K Full Attention 块数），实际总显存 Padding 占比非常小；若未来出现如 20 Full + 30 SWA 的架构，则应按 $\gcd = 10$ 分组避免 10 层空洞。</li>
+</ul>
+</li>
+<li><strong>Bamba / Minimax（Case 4：异构隐藏维）</strong>：
+<ul>
+<li>单层 Mamba 循环状态大小 $S_{\text{mamba}}$ 往往相当于数百个 Attention token 的 KV 字节数。</li>
+<li>当前策略要求单块页大小满足 $b_{\text{att}} \times h_{\text{att}} \ge S_{\text{mamba}}$，并把 Mamba 状态补齐到 $b_{\text{att}} \times h_{\text{att}}$。这可能迫使 Attention 层的 <code>block_size</code> $b_{\text{att}}$ 膨胀到超过 400 tokens，进而增大短请求尾块内部碎片和前缀缓存命中粒度（必须对齐到 <code>scheduler_block_size</code>）。因此设计文档中也明确指出了后续优化方向：跨所有注意力层合并计算 $b_{\text{att}} \times h_{\text{att}} \times N_{\text{attn}} \ge S_{\text{mamba}}$ 以压低 $b_{\text{att}}$。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 3：在 NIXL PD 分离部署中，若路由代理（Router）在 P 完成 Prefill 后把请求滞留了 35 秒才转发给 D（默认 <code>kv_lease_duration = 30s</code>），没有与有 Stale Read Protection 分别会发生什么？</summary><div class="details-body"><p>结合 <code>docs/design/nixl_kv_cache_lease.md</code> 分析：</p>
+<ul>
+<li><strong>没有 Stale Read Protection 时</strong>：
+<ol>
+<li>P 完成 Prefill 后给该请求的 KV 块授予 30s 租约并返回 <code>kv_transfer_params</code>（含物理块地址）。</li>
+<li>请求在 Router 排队 35s，期间尚未进入 D 的调度器，所以 D 的 <code>on_new_request()</code> 从未触发，<strong>没有任何心跳发往 P</strong>。</li>
+<li>第 30s 时 P 的租约过期，P 将这些物理块释放回空闲池，并在第 31–35s 间分配给新到达的另一个请求并写入了全新的 KV（以及混合模型的 SSM 状态）。</li>
+<li>第 35s 请求抵达 D，D 直接按旧地址发起 RDMA Read。RDMA 网卡只认物理内存地址合法性，<strong>读取静默成功</strong>，D 将别人的 KV/SSM 拼接到当前请求上，最终输出完全胡言乱语甚至产生 <code>NaN</code> logits，极难排查！</li>
+</ol>
+</li>
+<li><strong>启用 Stale Read Protection 后</strong>：
+<ol>
+<li>P 在 <code>kv_transfer_params</code> 中附带了 <code>remote_blocks_expiry_time</code>（P 的 <code>perf_counter</code>）和 <code>remote_lease_extension</code>。</li>
+<li>第 35s D 准备发起 RDMA Read 前，用握手阶段测得的双机时钟偏移把到期时间换算到本地时钟，发现已过期（甚至只要剩余时间小于安全边界 5s 就会拦截），<strong>直接拒绝发起读操作</strong>并递增指标 <code>vllm:nixl_num_declined_expired_reads</code>，向调度器上报 <code>failed_recving</code>。</li>
+<li>根据 <code>kv_load_failure_policy</code>：设为 <code>fail</code> 时快速失败返回错误；设为 <code>recompute</code> 时 D 自动退化为本地执行 Prefill，彻底杜绝静默数据损坏。</li>
+</ol>
+</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>思考题 4：在 DP=4 + EP 部署 MoE 模型时，为什么 <code>dp_utils.py</code> 每一步都必须做一次 7 行整数张量的 <code>cpu_all_reduce_</code>，如果其中 1 个 DP rank 当前完全没有请求（<code>num_tokens == 0</code>），引擎如何避免集合通信死锁？</summary><div class="details-body"><p>对照 <code>vllm/v1/worker/gpu/dp_utils.py</code>（L69–229）与 <code>vllm/v1/engine/core.py</code>（<code>DPEngineCoreProc</code>）：</p>
+<ol>
+<li><strong>为什么必须每步同步这 7 个状态</strong>：在 DP+EP 中，MoE 层的 All2All Dispatch / Combine 要求所有 DP rank <strong>同时进入同一通信原语</strong>，且若使用 Full CUDA Graph 或 DBO（<code>num_ubatches = 2</code>），所有 rank 必须对齐到兼容的图模式（<code>cg_mode</code> 取全局 <code>min</code>，任意 rank 退回 Eager 则全员 Eager）、相同的最大 padding token 数（<code>num_tokens_across_dp.max()</code>）以及一致的微批开关（<code>all(allow_ubatching == 1)</code>）。缺少任何一项共识都会导致部分 rank 走 Full Graph、部分走 Eager 或微批数不一致，直接引发 NCCL/DeepEP 永久挂死（Hang）。</li>
+<li><strong>当 1 个 DP rank 空闲（<code>num_tokens == 0</code>）而其他 3 个 rank 有请求时</strong>：
+<ul>
+<li><code>cpu_all_reduce_</code> 汇总后，<code>torch.all(num_tokens_across_dp == 0)</code> 为 <code>False</code>，说明集群仍有活要干。</li>
+<li>空闲的那个 DP rank（在 <code>DPEngineCoreProc</code> 的 busy loop 中）<strong>绝不能跳过前向</strong>，而是必须调用 <code>execute_dummy_batch()</code>（构造虚拟输入，并对齐到全局同步后的 <code>synced_desc.num_tokens</code>），陪同其他 3 个活跃 rank 一起走进 MoE 层的 All2All 通信——它在 Dispatch 时发出的有效 token 数为 0，但仍需作为专家宿主接收并计算其他 3 个 rank 路由过来的 token，再在 Combine 时把专家计算结果送回对方！只有当全部 4 个 rank 的 <code>num_tokens</code> 同时为 0 时，<code>sync_cudagraph_and_dp_padding()</code> 才返回 <code>sync = None</code>，全员一起休眠。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <a class="pager-card pager-prev" href="../tp-layers-loader/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 7：TP 算子层与 Qwen3 模型</span></a>
+    <a class="pager-card pager-next" href="../benchmark-extending/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 9：基准剖析与工程扩展蓝图</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-进程隔离的-enginecore-与-zeromq-异步流式管线">Step 1 进程隔离的 EngineCore 与 ZeroMQ 异步流式管线</a></li><li class="toc-h3"><a href="#11-nano-vllm-的单进程-gil-瓶颈">1.1 Nano-vLLM 的单进程 GIL 瓶颈</a></li><li class="toc-h3"><a href="#12-vllm-v1-的四类进程拓扑与-zmq-通信">1.2 vLLM V1 的四类进程拓扑与 ZMQ 通信</a></li><li class="toc-h2"><a href="#step-2-统一-token-budgetchunked-prefill-与-async-scheduling">Step 2 统一 Token Budget、Chunked Prefill 与 Async Scheduling</a></li><li class="toc-h3"><a href="#21-消除-prefill-引起的-decode-itl-尖刺">2.1 消除 Prefill 引起的 Decode ITL 尖刺</a></li><li class="toc-h3"><a href="#22-async-schedulingcpu-调度与-gpu-执行的流水线重叠">2.2 Async Scheduling：CPU 调度与 GPU 执行的流水线重叠</a></li><li class="toc-h2"><a href="#step-3-混合注意力与统一物理页池hybrid-kv-cache-manager">Step 3 混合注意力与统一物理页池：Hybrid KV Cache Manager</a></li><li class="toc-h3"><a href="#31-为什么-nano-vllm-的同构-blockmanager-无法支撑现代混合模型">3.1 为什么 Nano-vLLM 的同构 BlockManager 无法支撑现代混合模型</a></li><li class="toc-h3"><a href="#32-三层架构与-kv-cache-groups-页大小统一算法">3.2 三层架构与 KV Cache Groups 页大小统一算法</a></li><li class="toc-h3"><a href="#33-混合前缀缓存求交与三层淘汰队列">3.3 混合前缀缓存求交与三层淘汰队列</a></li><li class="toc-h2"><a href="#step-4-分段-cuda-graph-与-torchcompile-融合">Step 4 分段 CUDA Graph 与 torch.compile 融合</a></li><li class="toc-h3"><a href="#41-为什么-static-full-cuda-graph-搞不定-chunked-prefill">4.1 为什么 Static Full CUDA Graph 搞不定 Chunked Prefill</a></li><li class="toc-h3"><a href="#42-piecewise-cuda-graph-torchcompile-的解耦艺术">4.2 Piecewise CUDA Graph + torch.compile 的解耦艺术</a></li><li class="toc-h2"><a href="#step-5-投机解码speculative-decoding与结构化输出structured-output">Step 5 投机解码（Speculative Decoding）与结构化输出（Structured Output）</a></li><li class="toc-h3"><a href="#51-投机解码如何零入侵融入-v1-调度器">5.1 投机解码如何“零入侵”融入 V1 调度器</a></li><li class="toc-h3"><a href="#52-bitmask-约束解码与-gpu-重叠计算structured-output">5.2 Bitmask 约束解码与 GPU 重叠计算（Structured Output）</a></li><li class="toc-h2"><a href="#step-6-pd-分离架构与分层-kv-offloading">Step 6 PD 分离架构与分层 KV Offloading</a></li><li class="toc-h3"><a href="#61-为什么-chunked-prefill-仍不是终极解">6.1 为什么 Chunked Prefill 仍不是终极解？</a></li><li class="toc-h3"><a href="#62-kvconnector-钩子与-nixl-kv-cache-租约lease-renewal协议">6.2 KVConnector 钩子与 NIXL KV Cache 租约（Lease Renewal）协议</a></li><li class="toc-h3"><a href="#63-多级-kv-offloadinghbm-cpu-ram-nvme远端存储">6.3 多级 KV Offloading（HBM → CPU RAM → NVMe/远端存储）</a></li><li class="toc-h2"><a href="#step-7-moe-与大规模分布式并行dpepmodular-kerneldbo-与-eplb">Step 7 MoE 与大规模分布式并行：DP+EP、Modular Kernel、DBO 与 EPLB</a></li><li class="toc-h3"><a href="#71-为什么超大-moe-必须从-tp-转向-dp-attention-ep-experts">7.1 为什么超大 MoE 必须从 TP 转向 DP Attention + EP Experts</a></li><li class="toc-h3"><a href="#72-fusedmoemodularkernel-三段式解耦与通信隐藏">7.2 FusedMoEModularKernel 三段式解耦与通信隐藏</a></li><li class="toc-h3"><a href="#73-dp-步调同步双微批重叠dbo与动态专家负载均衡eplb">7.3 DP 步调同步、双微批重叠（DBO）与动态专家负载均衡（EPLB）</a></li><li class="toc-h2"><a href="#全景对比nano-vllm-生产级-vllm-v1-工程权衡矩阵">全景对比：Nano-vLLM → 生产级 vLLM V1 工程权衡矩阵</a></li><li class="toc-h2"><a href="#系统设计思考题源码级自测">系统设计思考题（源码级自测）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

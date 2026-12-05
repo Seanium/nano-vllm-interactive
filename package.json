@@ -1,0 +1,9 @@
+{
+  "name": "nano-vllm-interactive",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "highlight.js": "^11.11.1",
+    "markdown-it": "^14.1.0"
+  }
+}

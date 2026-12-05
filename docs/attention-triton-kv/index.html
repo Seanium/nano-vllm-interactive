@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>注意力内核与 Triton KV 写入：Varlen &amp; Paged Attention | Nano-vLLM 交互精学指南</title>
+  <meta name="description" content="layers/attention.py、utils/context.py 槽位映射与 vLLM V1 FlashInfer/FA3" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('nanovllm-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">Nano-vLLM → vLLM V1</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
+<a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
+<div class="sidebar-group-title">显存与调度核心</div>
+<a class="nav-link" href="../block-manager-prefix-cache/"><span class="nav-part">P2</span><span>BlockManager 与前缀缓存</span></a>
+<a class="nav-link" href="../scheduler-batching/"><span class="nav-part">P3</span><span>Continuous Batching 调度</span></a>
+<div class="sidebar-group-title">执行器与算子内核</div>
+<a class="nav-link" href="../model-runner-ipc/"><span class="nav-part">P4</span><span>ModelRunner 与共享内存 IPC</span></a>
+<a class="nav-link active" href="../attention-triton-kv/"><span class="nav-part">P5</span><span>Attention 与 Triton KV</span></a>
+<a class="nav-link" href="../cuda-graph-capture/"><span class="nav-part">P6</span><span>CUDA Graph 捕获与回放</span></a>
+<div class="sidebar-group-title">模型层与生产演进</div>
+<a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
+<a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
+<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 5</span>
+            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
+          </div>
+          <h1>注意力内核与 Triton KV 写入：Varlen &amp; Paged Attention</h1>
+          <p class="chapter-subtitle">layers/attention.py、utils/context.py 槽位映射与 vLLM V1 FlashInfer/FA3</p>
+        </header>
+        <div class="chapter-body"><p>在现代 LLM 推理引擎中，<strong>Attention 层是控制面（BlockManager、Scheduler、ModelRunner）与计算面（GPU SM、HBM、FlashAttention 内核）的唯一交汇点</strong>。上游调度器为每个请求分配了离散的物理块号 <code>block_table</code> 与线性槽位 <code>slot_mapping</code>，而下游 Transformer 模型代码（<code>Qwen3ForCausalLM</code>）却希望像普通 PyTorch 模型一样只接收 <code>(input_ids, positions)</code>。</p>
+<p><code>nano-vllm</code> 仅用 <strong>102 行源码</strong>（<code>utils/context.py</code> 27 行 + <code>layers/attention.py</code> 75 行）就优雅地打通了这层抽象：用模块级全局 <code>Context</code> 隔离元数据传递、用单行 Grid 的 Triton 内核实现零拷贝 KV 散射写入、用双分支 FlashAttention 同时覆盖无缓存 Prefill、前缀缓存 Prefill 与 Paged Decode 三种计算模式。</p>
+<div class="guide-hero-grid">
+<div class="guide-card accent-blue"><div class="guide-card-title">utils/context.py（27 行）</div>
+    <p>通过 <code>@dataclass(slots=True)</code> 全局上下文传递 8 个注意力元数据字段，保持模型 <code>forward(input_ids, positions)</code> 签名零污染，并天然兼容 CUDA Graph 静态指针绑定。</p></div>
+<div class="guide-card accent-green"><div class="guide-card-title">Triton store_kvcache_kernel</div>
+    <p>启动 <code>(N,)</code> 一维网格（每 token 一个 Program），利用内维连续性断言免去 <code>v.contiguous()</code> 拷贝，并通过 <code>if slot == -1: return</code> 拦截 CUDA Graph 填充槽位。</p></div>
+<div class="guide-card accent-amber"><div class="guide-card-title">Attention 双路径调度</div>
+    <p>Prefill 走 <code>flash_attn_varlen_func</code>（按 <code>block_tables</code> 切换直读或读 KV Cache，右下角因果对齐）；Decode 走 <code>flash_attn_with_kvcache</code>（原生 GQA + FlashDecoding Split-KV）。</p></div>
+<div class="guide-card accent-red"><div class="guide-card-title">vLLM V1 生产级演进</div>
+    <p>对比 <code>vllm/v1/attention/</code> 的 <code>AttentionBackend</code>、<code>CommonAttentionMetadata</code>、FA3/FA4 统一混合批次调度、FlashInfer、Composite 路由与 DeepSeek MLA 后端。</p></div>
+</div>
+<hr>
+<h2 id="step-1-utilscontextpy全局注意力上下文与-cuda-graph-解耦"><span class="step-badge">Step 1</span> <code>utils/context.py</code>：全局注意力上下文与 CUDA Graph 解耦</h2>
+<p>先精读 <code>upstream/nanovllm/utils/context.py</code> 全文（仅 27 行）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># upstream/nanovllm/utils/context.py</span>
+<span class="hljs-keyword">from</span> dataclasses <span class="hljs-keyword">import</span> dataclass
+<span class="hljs-keyword">import</span> torch
+
+
+<span class="hljs-meta">@dataclass(<span class="hljs-params">slots=<span class="hljs-literal">True</span></span>)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Context</span>:
+    is_prefill: <span class="hljs-built_in">bool</span> = <span class="hljs-literal">False</span>
+    cu_seqlens_q: torch.Tensor | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+    cu_seqlens_k: torch.Tensor | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+    max_seqlen_q: <span class="hljs-built_in">int</span> = <span class="hljs-number">0</span>
+    max_seqlen_k: <span class="hljs-built_in">int</span> = <span class="hljs-number">0</span>
+    slot_mapping: torch.Tensor | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+    context_lens: torch.Tensor | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+    block_tables: torch.Tensor | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+
+_CONTEXT = Context()
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_context</span>():
+    <span class="hljs-keyword">return</span> _CONTEXT
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">set_context</span>(<span class="hljs-params">is_prefill, cu_seqlens_q=<span class="hljs-literal">None</span>, cu_seqlens_k=<span class="hljs-literal">None</span>, max_seqlen_q=<span class="hljs-number">0</span>, max_seqlen_k=<span class="hljs-number">0</span>, slot_mapping=<span class="hljs-literal">None</span>, context_lens=<span class="hljs-literal">None</span>, block_tables=<span class="hljs-literal">None</span></span>):
+    <span class="hljs-keyword">global</span> _CONTEXT
+    _CONTEXT = Context(is_prefill, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, slot_mapping, context_lens, block_tables)
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">reset_context</span>():
+    <span class="hljs-keyword">global</span> _CONTEXT
+    _CONTEXT = Context()
+</code></pre>
+<h3 id="11-八个元数据字段的精确语义与生命周期">1.1 八个元数据字段的精确语义与生命周期</h3>
+<p><code>Context</code> 中的 8 个字段分别由 <code>ModelRunner.prepare_prefill()</code> 和 <code>ModelRunner.prepare_decode()</code>（位于 <code>nanovllm/engine/model_runner.py</code>）在每次前向推理前构造并写入 GPU：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">字段名</th>
+<th style="text-align:left">类型 / 形状</th>
+<th style="text-align:left">Prefill（无缓存）</th>
+<th style="text-align:left">Prefill（Prefix Cache 命中）</th>
+<th style="text-align:left">Decode</th>
+<th style="text-align:left">消费方与作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>is_prefill</code></td>
+<td style="text-align:left"><code>bool</code></td>
+<td style="text-align:left"><code>True</code></td>
+<td style="text-align:left"><code>True</code></td>
+<td style="text-align:left"><code>False</code></td>
+<td style="text-align:left">决定 <code>Attention.forward</code> 走 <code>varlen</code> 还是 <code>with_kvcache</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cu_seqlens_q</code></td>
+<td style="text-align:left"><code>int32 [B+1]</code></td>
+<td style="text-align:left">累计本次调度 Query 长度</td>
+<td style="text-align:left">同左（仅含未命中后缀）</td>
+<td style="text-align:left"><code>None</code></td>
+<td style="text-align:left">打包变长张量中各请求 Q 的起止偏移</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>cu_seqlens_k</code></td>
+<td style="text-align:left"><code>int32 [B+1]</code></td>
+<td style="text-align:left">与 <code>cu_seqlens_q</code> 相等</td>
+<td style="text-align:left">累计总历史+后缀 Key 长度</td>
+<td style="text-align:left"><code>None</code></td>
+<td style="text-align:left">告知 FlashAttention 各请求完整上下文长度 $L_k$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>max_seqlen_q</code></td>
+<td style="text-align:left"><code>int</code></td>
+<td style="text-align:left">$\max_i L_{q,i}$</td>
+<td style="text-align:left">$\max_i L_{q,i}$</td>
+<td style="text-align:left"><code>0</code></td>
+<td style="text-align:left">用于 kernel 启动 Grid 维度计算，避免 GPU→CPU 同步</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>max_seqlen_k</code></td>
+<td style="text-align:left"><code>int</code></td>
+<td style="text-align:left">$\max_i L_{k,i}$</td>
+<td style="text-align:left">$\max_i L_{k,i}$</td>
+<td style="text-align:left"><code>0</code></td>
+<td style="text-align:left">决定 Key/Value 循环上界与 tile 调度</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>slot_mapping</code></td>
+<td style="text-align:left"><code>int32 [N]</code></td>
+<td style="text-align:left">新 token 的物理槽位号</td>
+<td style="text-align:left">仅含未命中后缀的物理槽位号</td>
+<td style="text-align:left"><code>int32 [B]</code></td>
+<td style="text-align:left"><code>store_kvcache_kernel</code> 散射写入的线性地址索引</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>context_lens</code></td>
+<td style="text-align:left"><code>int32 [B]</code></td>
+<td style="text-align:left"><code>None</code></td>
+<td style="text-align:left"><code>None</code></td>
+<td style="text-align:left">当前每条序列总长度</td>
+<td style="text-align:left"><code>flash_attn_with_kvcache</code> 的 <code>cache_seqlens</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>block_tables</code></td>
+<td style="text-align:left"><code>int32 [B, M]</code></td>
+<td style="text-align:left"><code>None</code></td>
+<td style="text-align:left">填充 <code>-1</code> 的物理块表</td>
+<td style="text-align:left">填充 <code>-1</code> 的物理块表</td>
+<td style="text-align:left">页表映射：逻辑块号 $\to$ 物理块号</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="12-为什么采用模块级全局-context而不是层层传参">1.2 为什么采用模块级全局 <code>_CONTEXT</code>，而不是层层传参？</h3>
+<p>如果把 <code>Context</code> 作为显式参数传入模型，那么从 <code>Qwen3ForCausalLM.forward</code> $\to$ <code>Qwen3Model.forward</code> $\to$ <code>Qwen3DecoderLayer.forward</code> $\to$ <code>Qwen3Attention.forward</code> $\to$ <code>Attention.forward</code> 的整条调用链都需要携带与数学建模无关的运行时调度元数据。使用模块级全局 <code>get_context()</code> 带来三重直接收益：</p>
+<ol>
+<li><strong>模型接口极简且与 HF/标准结构一致</strong>：在 <code>nanovllm/models/qwen3.py</code> 中，<code>Qwen3ForCausalLM.forward(self, input_ids, positions)</code> 与每一层 <code>Qwen3DecoderLayer.forward(self, positions, hidden_states, residual)</code> 完全不感知 PagedAttention 的存在；只有最底层的 <code>Attention.forward(q, k, v)</code> 调用一次 <code>get_context()</code>。</li>
+<li><strong><code>@dataclass(slots=True)</code> 消除高频属性查找开销</strong>：一个 36 层模型每步要调用 36 次 <code>Attention.forward</code>，每层读取 <code>context</code> 的 4~6 个字段。<code>slots=True</code> 用固定 C 结构体槽位替代 Python <code>__dict__</code> 哈希表，既减少单步对象分配内存，又降低 Python 解释器在 Decode 小 batch 时的 dispatch 延迟。</li>
+<li><strong>天然契合 CUDA Graph 的静态地址绑定</strong>：观察 <code>ModelRunner.capture_cudagraph()</code>（<code>model_runner.py</code> 第 238–248 行）：<pre><code class="hljs language-python"><span class="hljs-keyword">for</span> bs <span class="hljs-keyword">in</span> <span class="hljs-built_in">reversed</span>(<span class="hljs-variable language_">self</span>.graph_bs):
+    graph = torch.cuda.CUDAGraph()
+    set_context(<span class="hljs-literal">False</span>, slot_mapping=slot_mapping[:bs],
+                context_lens=context_lens[:bs], block_tables=block_tables[:bs])
+    outputs[:bs] = <span class="hljs-variable language_">self</span>.model(input_ids[:bs], positions[:bs])    <span class="hljs-comment"># warmup</span>
+    <span class="hljs-keyword">with</span> torch.cuda.graph(graph, <span class="hljs-variable language_">self</span>.graph_pool):
+        outputs[:bs] = <span class="hljs-variable language_">self</span>.model(input_ids[:bs], positions[:bs])  <span class="hljs-comment"># capture</span>
+</code></pre>
+捕获阶段 <code>get_context()</code> 返回的张量切片指向预分配的静态显存缓冲区 <code>graph_vars</code>；推理回放（<code>graph.replay()</code>）时根本不会再执行 Python 层的 <code>Attention.forward</code>，<code>ModelRunner.run_model()</code> 只需把当前步的 <code>context.slot_mapping</code> / <code>context_lens</code> / <code>block_tables</code> 原地拷贝进 <code>graph_vars</code>，录制好的 GPU 内核就会直接从固定设备指针读取新元数据。</li>
+</ol>
+<div class="intuition-box"><div class="box-label">工程隐患：如果忘记在每步末尾调用 reset_context() 会发生什么？</div>
+在 `ModelRunner.run()` 第 219 行，采样结束后立即执行 `reset_context()`，将模块级全局变量 `_CONTEXT` 重置为空 `Context()`。若删除这一行，`_CONTEXT` 会一直持有上一步的 GPU 张量引用（`cu_seqlens_q`、`block_tables`、`slot_mapping`），导致 PyTorch Caching Allocator 无法在空闲期间或异常路径回收这些显存；更危险的是，如果下一次调试或单元测试直接调用 `model(input_ids, positions)` 而未先 `set_context()`，会静默读到残留的旧步骤元数据，造成极难排查的显存越界或注意力掩码错位。</div>
+<hr>
+<h2 id="step-2-triton-storekvcachekernel零拷贝槽位映射写入"><span class="step-badge">Step 2</span> Triton <code>store_kvcache_kernel</code>：零拷贝槽位映射写入</h2>
+<p>在注意力计算开始之前，当前步新生成的 $K, V$ 必须先按页表落盘到离散的物理 KV Cache 槽位中。下面逐行拆解 <code>upstream/nanovllm/layers/attention.py</code> 第 10–40 行：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># upstream/nanovllm/layers/attention.py</span>
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">store_kvcache_kernel</span>(<span class="hljs-params">
+    key_ptr,
+    key_stride,
+    value_ptr,
+    value_stride,
+    k_cache_ptr,
+    v_cache_ptr,
+    slot_mapping_ptr,
+    D: tl.constexpr,
+</span>):
+    idx = tl.program_id(<span class="hljs-number">0</span>)
+    slot = tl.load(slot_mapping_ptr + idx)
+    <span class="hljs-keyword">if</span> slot == -<span class="hljs-number">1</span>: <span class="hljs-keyword">return</span>
+    key_offsets = idx * key_stride + tl.arange(<span class="hljs-number">0</span>, D)
+    value_offsets = idx * value_stride + tl.arange(<span class="hljs-number">0</span>, D)
+    key = tl.load(key_ptr + key_offsets)
+    value = tl.load(value_ptr + value_offsets)
+    cache_offsets = slot * D + tl.arange(<span class="hljs-number">0</span>, D)
+    tl.store(k_cache_ptr + cache_offsets, key)
+    tl.store(v_cache_ptr + cache_offsets, value)
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">store_kvcache</span>(<span class="hljs-params">key: torch.Tensor, value: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor, slot_mapping: torch.Tensor</span>):
+    N, num_heads, head_dim = key.shape
+    D = num_heads * head_dim
+    <span class="hljs-keyword">assert</span> key.stride(-<span class="hljs-number">1</span>) == <span class="hljs-number">1</span> <span class="hljs-keyword">and</span> value.stride(-<span class="hljs-number">1</span>) == <span class="hljs-number">1</span>
+    <span class="hljs-keyword">assert</span> key.stride(<span class="hljs-number">1</span>) == head_dim <span class="hljs-keyword">and</span> value.stride(<span class="hljs-number">1</span>) == head_dim
+    <span class="hljs-keyword">assert</span> k_cache.stride(<span class="hljs-number">1</span>) == D <span class="hljs-keyword">and</span> v_cache.stride(<span class="hljs-number">1</span>) == D
+    <span class="hljs-keyword">assert</span> slot_mapping.numel() == N
+    store_kvcache_kernel[(N,)](key, key.stride(<span class="hljs-number">0</span>), value, value.stride(<span class="hljs-number">0</span>), k_cache, v_cache, slot_mapping, D)
+</code></pre>
+<p>先通过下面的交互寻址器直观感受物理块号 <code>block_id</code>、块内偏移 <code>offset</code> 与 <code>D = H_kv * d_head</code> 如何联合决定 Triton 的线性写入指针：</p>
+<div class="interactive-widget" data-widget="nv-kv-slot-map"></div>
+<h3 id="21-网格划分与单-program-向量化策略">2.1 网格划分与单 Program 向量化策略</h3>
+<ul>
+<li><strong>Grid <code>(N,)</code></strong>：每个待写入的 token 对应一个独立的 Triton Program（GPU 上一个 CTA / Thread Block），<code>idx = tl.program_id(0)</code> 覆盖 $0, 1, \dots, N-1$。</li>
+<li><strong>单指令加载整条 KV 向量</strong>：<code>D = num_kv_heads * head_dim</code> 作为编译期常量 <code>tl.constexpr</code> 传入。以 Qwen3-8B 单卡配置为例（$H_{kv} = 8, d = 128 \Rightarrow D = 1024$，BF16 下为 2 KiB），单个 Program 用 <code>tl.arange(0, D)</code> 一次性发射合并访存（Coalesced Memory Transactions），把该 token 所有 KV head 的 $K$ 和 $V$ 读入寄存器，再直接写入目标物理槽位 <code>slot * D + tl.arange(0, D)</code>。</li>
+</ul>
+<h3 id="22-四条-stride-断言的深层原因为什么不能假设-keystride-d">2.2 四条 Stride 断言的深层原因：为什么不能假设 <code>key_stride == D</code>？</h3>
+<p>很多读者初看第 36–38 行会疑惑：既然 <code>key</code> 形状是 <code>(N, num_kv_heads, head_dim)</code>，为什么既要断言 <code>stride(-1) == 1</code>、<code>stride(1) == head_dim</code>，却又专门把 <code>key.stride(0)</code> 和 <code>value.stride(0)</code> 作为动态参数传给内核？</p>
+<p>把视线切回 <code>upstream/nanovllm/models/qwen3.py</code> 第 77–86 行，真相立刻浮出水面：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># upstream/nanovllm/models/qwen3.py</span>
+qkv = <span class="hljs-variable language_">self</span>.qkv_proj(hidden_states)                                     <span class="hljs-comment"># [N, q_size + 2 * kv_size] 连续</span>
+q, k, v = qkv.split([<span class="hljs-variable language_">self</span>.q_size, <span class="hljs-variable language_">self</span>.kv_size, <span class="hljs-variable language_">self</span>.kv_size], dim=-<span class="hljs-number">1</span>) <span class="hljs-comment"># 沿最后一维切片：均为非连续视图！</span>
+q = q.view(-<span class="hljs-number">1</span>, <span class="hljs-variable language_">self</span>.num_heads, <span class="hljs-variable language_">self</span>.head_dim)
+k = k.view(-<span class="hljs-number">1</span>, <span class="hljs-variable language_">self</span>.num_kv_heads, <span class="hljs-variable language_">self</span>.head_dim)
+v = v.view(-<span class="hljs-number">1</span>, <span class="hljs-variable language_">self</span>.num_kv_heads, <span class="hljs-variable language_">self</span>.head_dim)
+<span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.qkv_bias:
+    q = <span class="hljs-variable language_">self</span>.q_norm(q)                                                 <span class="hljs-comment"># 返回新连续张量</span>
+    k = <span class="hljs-variable language_">self</span>.k_norm(k)                                                 <span class="hljs-comment"># 返回新连续张量</span>
+q, k = <span class="hljs-variable language_">self</span>.rotary_emb(positions, q, k)                                <span class="hljs-comment"># v 从未被拷贝过！</span>
+o = <span class="hljs-variable language_">self</span>.attn(q, k, v)
+</code></pre>
+<p>看 <code>v</code> 的内存步长（stride）：<code>v</code> 是从融合的 <code>qkv</code> 输出沿最后一维切出来的视图（view），后面既不经过 <code>RMSNorm</code> 也不经过 <code>RoPE</code>，因此：</p>
+<ul>
+<li><strong>Token 内部完全连续</strong>：<code>v.stride(-1) == 1</code>（单个 head 内连续），<code>v.stride(1) == head_dim</code>（同一 token 的 <code>num_kv_heads</code> 个 head 紧挨着排列，总共占 $D = \text{kv\_size}$ 个元素）。</li>
+<li><strong>Token 之间跨度大于 $D$</strong>：<code>v.stride(0) == q_size + 2 * kv_size</code>（每跳过一个 token，必须越过该 token 的 $Q$ 和 $K$！）。</li>
+</ul>
+<p>这就是 <code>store_kvcache</code> 设计的精妙之处：<strong>它只要求单个 token 内的 $D$ 个元素在显存中连续，允许 token 间存在任意步长 <code>stride(0)</code></strong>。如果内核写死 <code>idx * D</code>，调用前就必须执行 <code>v = v.contiguous()</code>，白白多出一次额外的全量 HBM 读+写拷贝与一次 kernel 启动。</p>
+<p>同理，来看第 38 行 <code>assert k_cache.stride(1) == D</code> 的几何含义。在 <code>ModelRunner.allocate_kv_cache()</code>（<code>model_runner.py</code> 第 115–120 行）中，全局 KV Cache 分配为一个 6D 连续张量：</p>
+<pre><code class="hljs language-python"><span class="hljs-variable language_">self</span>.kv_cache = torch.empty(
+    <span class="hljs-number">2</span>, hf_config.num_hidden_layers, config.num_kvcache_blocks,
+    <span class="hljs-variable language_">self</span>.block_size, num_kv_heads, head_dim
+)
+module.k_cache = <span class="hljs-variable language_">self</span>.kv_cache[<span class="hljs-number">0</span>, layer_id]  <span class="hljs-comment"># shape: [num_blocks, block_size, num_kv_heads, head_dim]</span>
+module.v_cache = <span class="hljs-variable language_">self</span>.kv_cache[<span class="hljs-number">1</span>, layer_id]
+</code></pre>
+<p>对于每一层的 <code>k_cache</code>，其四维步长严格满足：</p>
+<ul>
+<li>$\text{stride}(3) = 1$，$\text{stride}(2) = d$，$\text{stride}(1) = H_{kv} \cdot d = D$，$\text{stride}(0) = B_{\text{blk}} \cdot D$（其中 $B_{\text{blk}} = \text{block\_size} = 256$）。</li>
+</ul>
+<p>因此，任意逻辑定位 $(\text{block\_id}, \text{offset})$ 的一维元素偏移天然等价于拍平后的线性槽位号 $\text{slot} = \text{block\_id} \cdot B_{\text{blk}} + \text{offset}$：</p>
+<p>\[\text{elem\_offset} = \text{block\_id} \cdot \text{stride}(0) + \text{offset} \cdot \text{stride}(1) = (\text{block\_id} \cdot B_{\text{blk}} + \text{offset}) \cdot D = \text{slot} \cdot D\]</p>
+<p>于是 Triton 内核无需做整数除法与取模（<code>/</code>、<code>%</code>），直接一条 <code>cache_offsets = slot * D + tl.arange(0, D)</code> 即可精确寻址 4D 物理块池中的目标槽位。</p>
+<h3 id="23-if-slot--1-returncuda-graph-填充槽位的安全闸门">2.3 <code>if slot == -1: return</code>：CUDA Graph 填充槽位的安全闸门</h3>
+<p>第 23 行短短 18 个字符是保证静态图回放不踩踏显存的生命线。在 Decode 阶段，CUDA Graph 只对离散分桶大小 <code>graph_bs = [1, 2, 4, 8, 16, 32, ..., 512]</code> 录制计算图。当实际请求数 $b < \text{graph\_bs}$ 时，<code>ModelRunner.run_model()</code>（<code>model_runner.py</code> 第 206–207 行）执行：</p>
+<pre><code class="hljs language-python">graph_vars[<span class="hljs-string">&quot;slot_mapping&quot;</span>].fill_(-<span class="hljs-number">1</span>)
+graph_vars[<span class="hljs-string">&quot;slot_mapping&quot;</span>][:bs] = context.slot_mapping
+</code></pre>
+<p>图回放启动的 Grid 大小固定为 <code>(graph_bs,)</code>。对于索引 <code>idx &gt;= bs</code> 的填充假 token，其 <code>slot</code> 为 <code>-1</code>；内核读取后立即 <code>return</code>，不发射任何 <code>tl.load</code>/<code>tl.store</code>。<strong>如果删除这一行</strong>，<code>cache_offsets = -1 * D + tl.arange(0, D)</code> 会往 <code>k_cache_ptr</code> 之前的负偏移写入垃圾数据——对于 <code>layer_id == 0</code> 直接触发非法访存（<code>CUDA error: an illegal memory access was encountered</code>），而对于 <code>layer_id &gt; 0</code> 则会静默覆盖上一层 KV Cache 最后一个物理块的末尾槽位，导致生成结果莫名乱码！</p>
+<div class="formula-card"><div class="box-label">系统推导：Triton store_kvcache_kernel 带宽模型 vs PyTorch 索引散射</div>
+<p>设单步写入 token 数为 $N$，单卡 KV 维度为 $D = H_{kv} \cdot d$，数据类型字节数为 $s$（BF16/FP16 时 $s = 2$）。</p>
+<ol>
+<li><strong>单层 HBM 访存总量</strong>：每个有效 Program 读取 1 个 <code>int32</code> 槽位号（$4\text{ B}$）、读取 $K, V$ 各 $D \cdot s$ 字节、写入 $K_{\text{cache}}, V_{\text{cache}}$ 各 $D \cdot s$ 字节：</li>
+</ol>
+<p>\[\text{Bytes}_{\text{store}} = N \cdot \left(4 + 4 \cdot H_{kv} \cdot d \cdot s\right)\]</p>
+<ol start="2">
+<li><strong>理论耗时估算</strong>：以 Qwen3（单卡 $H_{kv}=8, d=128, s=2\text{ B}$）在 H100（HBM3 峰值带宽 $3.35\text{ TB/s}$）运行 $N=256$ 为例：</li>
+</ol>
+<p>\[\text{Bytes}_{\text{store}} = 256 \times (4 + 4 \times 1024 \times 2) \approx 2.00\text{ MiB}, \qquad t_{\text{ideal}} = \frac{2.00\text{ MiB}}{3.35\text{ TB/s}} \approx 0.63\,\mu\text{s}\]</p>
+<ol start="3">
+<li>
+<p><strong>为什么不能用 PyTorch 原生索引替代？</strong>
+若改写为 <code>valid = slot_mapping &gt;= 0; k_cache.view(-1, H_kv, d)[slot_mapping[valid]] = k[valid]</code>：</p>
+<ul>
+<li><strong>破坏 CUDA Graph</strong>：布尔掩码索引 <code>slot_mapping[valid]</code> 的输出形状依赖设备端数据值，会强制触发 <code>cudaStreamSynchronize</code>（GPU→CPU 同步）且在 <code>torch.cuda.graph</code> 捕获时直接报错；</li>
+<li><strong>额外开销</strong>：即使不考虑 <code>-1</code> 过滤，对 $K$ 和 $V$ 分别做 scatter 也至少需要 2 次 kernel launch，且 <code>v</code> 非连续还会触发中间临时张量拷贝，单步延迟翻倍以上。</li>
+</ul>
+</li>
+<li>
+<p><strong>隐藏约束提醒</strong>：<code>tl.arange(0, D)</code> 要求编译期常量 <code>D</code> 必须是 <strong>2 的幂</strong>（如 256、512、1024、2048）。Qwen3/Llama 系列常规配置均满足此条件，但若遇到非 2 的幂（例如 TP=2 切分 6 个 KV head 得到 $H_{kv}=3, D=384$），Triton 会抛出编译错误（见文末思考题 1）。</p>
+</li>
+</ol>
+</div>
+<hr>
+<h2 id="step-3-attentionforward-双执行路径varlen-prefill-与-paged-decode"><span class="step-badge">Step 3</span> <code>Attention.forward</code> 双执行路径：Varlen Prefill 与 Paged Decode</h2>
+<p>接下来逐行精读 <code>upstream/nanovllm/layers/attention.py</code> 第 43–75 行：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># upstream/nanovllm/layers/attention.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Attention</span>(nn.Module):
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">
+        self,
+        num_heads,
+        head_dim,
+        scale,
+        num_kv_heads,
+    </span>):
+        <span class="hljs-built_in">super</span>().__init__()
+        <span class="hljs-variable language_">self</span>.num_heads = num_heads
+        <span class="hljs-variable language_">self</span>.head_dim = head_dim
+        <span class="hljs-variable language_">self</span>.scale = scale
+        <span class="hljs-variable language_">self</span>.num_kv_heads = num_kv_heads
+        <span class="hljs-variable language_">self</span>.k_cache = <span class="hljs-variable language_">self</span>.v_cache = torch.tensor([])
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor</span>):
+        context = get_context()
+        k_cache, v_cache = <span class="hljs-variable language_">self</span>.k_cache, <span class="hljs-variable language_">self</span>.v_cache
+        <span class="hljs-keyword">if</span> k_cache.numel() <span class="hljs-keyword">and</span> v_cache.numel():
+            store_kvcache(k, v, k_cache, v_cache, context.slot_mapping)
+        <span class="hljs-keyword">if</span> context.is_prefill:
+            <span class="hljs-keyword">if</span> context.block_tables <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:    <span class="hljs-comment"># prefix cache</span>
+                k, v = k_cache, v_cache
+            o = flash_attn_varlen_func(q, k, v,
+                                       max_seqlen_q=context.max_seqlen_q, cu_seqlens_q=context.cu_seqlens_q,
+                                       max_seqlen_k=context.max_seqlen_k, cu_seqlens_k=context.cu_seqlens_k,
+                                       softmax_scale=<span class="hljs-variable language_">self</span>.scale, causal=<span class="hljs-literal">True</span>, block_table=context.block_tables)
+        <span class="hljs-keyword">else</span>:    <span class="hljs-comment"># decode</span>
+            o = flash_attn_with_kvcache(q.unsqueeze(<span class="hljs-number">1</span>), k_cache, v_cache,
+                                        cache_seqlens=context.context_lens, block_table=context.block_tables, 
+                                        softmax_scale=<span class="hljs-variable language_">self</span>.scale, causal=<span class="hljs-literal">True</span>)
+        <span class="hljs-keyword">return</span> o
+</code></pre>
+<h3 id="31-启动预热守卫if-kcachenumel-and-vcachenumel">3.1 启动预热守卫：<code>if k_cache.numel() and v_cache.numel():</code></h3>
+<p>在 <code>Attention.__init__</code> 第 57 行，<code>self.k_cache</code> 和 <code>self.v_cache</code> 被初始化为空张量 <code>torch.tensor([])</code>。为什么不直接分配显存？</p>
+<p>回顾 <code>ModelRunner.__init__()</code> 的初始化顺序（<code>model_runner.py</code> 第 34–35 行）：</p>
+<ol>
+<li>先调用 <code>self.warmup_model()</code>：构造最大长度假序列运行一次前向，目的是触发 <code>torch.cuda.memory_stats()[&quot;allocated_bytes.all.peak&quot;]</code> 测出前向激活值的峰值显存；</li>
+<li>再调用 <code>self.allocate_kv_cache()</code>：用剩余显存减去激活峰值算出 <code>config.num_kvcache_blocks</code>，分配 6D 大张量 <code>self.kv_cache</code> 并把每层的 <code>self.kv_cache[0, layer_id]</code> / <code>self.kv_cache[1, layer_id]</code> 挂载到每个 <code>Attention</code> 模块的 <code>k_cache</code> / <code>v_cache</code> 上。</li>
+</ol>
+<p>在 warmup 期间，<code>seq.block_table</code> 为空，<code>slot_mapping</code> 是空张量，同时 <code>k_cache.numel() == 0</code>。第 62 行的守卫确保了 warmup 阶段自动跳过 <code>store_kvcache</code>，直接用刚算出的 <code>k, v</code> 跑完 <code>flash_attn_varlen_func</code>，既测准了激活峰值又不会崩溃。</p>
+<h3 id="32-prefill-路径flashattnvarlenfunc-与前缀缓存的双子模式">3.2 Prefill 路径：<code>flash_attn_varlen_func</code> 与前缀缓存的双子模式</h3>
+<p>进入 <code>if context.is_prefill:</code> 后，<code>q</code> 的形状是去除 padding 后的 3D 打包张量 <code>(sum(L_q), num_heads, head_dim)</code>。相比传统的 4D 填充张量 <code>(B, max_L, num_heads, head_dim)</code>，变长打包（varlen packing）彻底消除了批次内长短句混排时的无效计算与显存浪费。</p>
+<p>尤为关键的是第 65–66 行，它把 Prefill 清晰地划分为<strong>两种截然不同的数据来源</strong>：</p>
+<ul>
+<li><strong>子路径 A（无 Prefix Cache 命中，<code>context.block_tables is None</code>）</strong>：
+在 <code>ModelRunner.prepare_prefill()</code> 第 162 行，只有当 <code>cu_seqlens_k[-1] &gt; cu_seqlens_q[-1]</code>（即至少有一个序列复用到了历史缓存块）时才会构造 <code>block_tables</code>。否则 <code>block_tables</code> 为 <code>None</code>，此时 <code>flash_attn_varlen_func</code> <strong>直接消费刚算出来的连续打包张量 <code>k, v</code></strong>，完全省去页表查表（page-table indirection）开销；同时前面的 <code>store_kvcache</code> 已经顺手把这批 $K, V$ 落盘供后续 Decode 使用。</li>
+<li><strong>子路径 B（Prefix Cache 命中，<code>context.block_tables is not None</code>）</strong>：
+此时 <code>q</code> 只包含<strong>未命中的后缀 token</strong>（长度为 $L_q = L_k - L_{\text{cached}}$），而新算出来的 <code>k, v</code> 也同样只有后缀部分，缺少前面 $L_{\text{cached}}$ 个历史 token 的 KV！
+第 63 行的 <code>store_kvcache</code> 已经先把后缀的 $K, V$ 写入了物理页池中对应的空闲槽位；紧接着第 66 行把 <code>k, v = k_cache, v_cache</code> 替换为<strong>全量 4D 物理块池</strong>，并把 <code>block_table=context.block_tables</code> 和完整的 <code>cu_seqlens_k</code> 传给 <code>flash_attn_varlen_func</code>。内核在计算后缀 Query 对整条序列（命中前缀 + 新算后缀）的注意力时，通过 <code>block_table</code> 透明地从 <code>k_cache</code>/<code>v_cache</code> 读取所有需要的物理块，无需把历史前缀的 KV 拷贝拼接成连续张量！</li>
+</ul>
+<div class="formula-card"><div class="box-label">数学推导：Prefix Cache 命中（$L_q < L_k$）时的右下角因果掩码对齐</div>
+<p>假设某条请求共有 $L_k$ 个 token，其中前 $L_c = \text{num\_cached\_tokens}$ 个 token 命中前缀缓存，本次 Prefill 仅调度末尾 $L_q = L_k - L_c$ 个后缀 token（$L_q < L_k$）。</p>
+<ol>
+<li><strong>局部下标与绝对位置的映射</strong>：
+输入到 <code>flash_attn_varlen_func</code> 的 Query 切片局部下标为 $i \in \{0, 1, \dots, L_q - 1\}$，它在原序列中的绝对位置为：</li>
+</ol>
+<p>\[p_q(i) = L_c + i = i + (L_k - L_q)\]</p>
+<p>而通过 <code>block_table</code> 读出的 Key 覆盖整条序列，其下标 $j \in \{0, 1, \dots, L_k - 1\}$ 本身就是绝对位置 $p_k(j) = j$。</p>
+<ol start="2">
+<li><strong>因果可见性条件</strong>：
+自回归语言模型要求 Query 只能看到不晚于自身绝对位置的 Key，即 $p_k(j) \le p_q(i)$：</li>
+</ol>
+<p>\[j \le i + (L_k - L_q) \iff j - i \le L_k - L_q\]</p>
+<ol start="3">
+<li><strong>矩阵几何直觉（Bottom-Right Alignment）</strong>：
+在 $L_q \times L_k$ 的注意力分数矩阵 $S$ 中，合法对角线并非从左上角 $(0, 0)$ 出发（那会变成 $j \le i$，导致第 0 个后缀 token 只能看第 0 个历史 token 而完全漏掉位置 $1 \dots L_c$！），而是<strong>锚定在右下角 $(L_q - 1, L_k - 1)$</strong>。
+<ul>
+<li>对于左侧的 $L_q \times L_c$ 矩形区域（所有历史缓存前缀），均有 $j < L_c \le i + L_c$，因此<strong>全部可见（无遮挡）</strong>；</li>
+<li>对于右侧的 $L_q \times L_q$ 方阵（本次新计算的后缀内部），退化为标准下三角因果掩码。</li>
+</ul>
+</li>
+</ol>
+<p>FlashAttention 的 <code>causal=True</code> 原生采用的就是这种右下角对齐规则（当 $L_q = L_k$ 时自然退化为普通下三角），因此 <code>nano-vllm</code> 无需构造任何显式 attention mask 张量即可精确支持前缀缓存。</p>
+</div>
+<h3 id="33-decode-路径flashattnwithkvcache原生-gqa-与-flashdecoding">3.3 Decode 路径：<code>flash_attn_with_kvcache</code>、原生 GQA 与 FlashDecoding</h3>
+<p>进入 <code>else:</code> 分支后，批次中每条序列仅生成 1 个新 token，传入的 <code>q</code> 形状为 <code>(B, num_heads, head_dim)</code>：</p>
+<ol>
+<li><strong>为什么是 <code>q.unsqueeze(1)</code>？</strong>
+<code>flash_attn_with_kvcache</code> 的 API 约定 Query 为 4D 张量 <code>(batch_size, seqlen_q, num_heads, head_dim)</code>，因此 <code>q.unsqueeze(1)</code> 构造出零拷贝视图 <code>(B, 1, H_q, d)</code>；其输出 <code>o</code> 形状同样为 <code>(B, 1, H_q, d)</code>。
+回头看 <code>qwen3.py</code> 第 87 行：<code>output = self.o_proj(o.flatten(1, -1))</code>。
+<ul>
+<li>Prefill 路径下 <code>o</code> 形状为 <code>(N, H_q, d)</code>，<code>o.flatten(1, -1)</code> 展平为 <code>(N, H_q * d)</code>；</li>
+<li>Decode 路径下 <code>o</code> 形状为 <code>(B, 1, H_q, d)</code>，<code>o.flatten(1, -1)</code> <strong>同样展平为 <code>(B, H_q * d)</code></strong>！
+这一设计让 <code>Qwen3Attention</code> 无需编写任何 <code>if is_prefill</code> 形状分支。</li>
+</ul>
+</li>
+<li><strong>CUDA Graph 填充请求的零长度安全隔离</strong>：
+在 <code>run_model()</code> 第 208–209 行，填充槽位对应的 <code>graph_vars[&quot;context_lens&quot;]</code> 被清零（<code>zero_()</code>）。当 <code>flash_attn_with_kvcache</code> 读到 <code>cache_seqlens[b] == 0</code> 时，内核直接跳过该请求的 KV 块遍历，既不浪费带宽，也不会去解引用无效的 <code>block_tables</code> 条目。</li>
+<li><strong>原生 GQA 与 FlashDecoding（Split-KV）并行加速</strong>：</li>
+</ol>
+<div class="formula-card"><div class="box-label">数学与系统推导：GQA 带宽收益与 FlashDecoding Split-KV 在线合并</div>
+<p>设单卡 Query 头数为 $H_q$，KV 头数为 $H_{kv}$，分组比率 $g = H_q / H_{kv}$（如 Qwen3-8B 中 $H_q = 32, H_{kv} = 8 \Rightarrow g = 4$），Batch Size 为 $B$，平均上下文长度为 $\bar{L}$，头维度为 $d$，精度字节数为 $s$。</p>
+<ol>
+<li><strong>GQA 显存带宽与计算强度（Arithmetic Intensity）</strong>：
+在 Decode 阶段，每个请求读取的 $Q$ 仅占 $2 H_q d$ 字节，可忽略不计；HBM 流量几乎全部来自扫描物理页池中的历史 $K, V$：</li>
+</ol>
+<p>\[\text{KV\_Bytes}_{\text{layer}} = 2 \cdot B \cdot \bar{L} \cdot H_{kv} \cdot d \cdot s = \frac{1}{g} \cdot \text{KV\_Bytes}_{\text{MHA}}\]</p>
+<p>而 $QK^\top$ 与 $PV$ 两次矩阵乘法的总浮点运算量为 $\text{FLOPs}_{\text{attn}} \approx 4 \cdot B \cdot \bar{L} \cdot H_q \cdot d$，因此 Decode Attention 的计算强度为：</p>
+<p>\[\text{AI}_{\text{decode}} = \frac{4 B \bar{L} H_q d}{2 B \bar{L} H_{kv} d \cdot s} = \frac{2g}{s} \;\; \text{FLOPs/Byte}\]</p>
+<p>在 BF16（$s=2$）下，$\text{AI}_{\text{decode}} = g$。即使 $g = 4$，也远低于 H100 Tensor Core 的计算-带宽拐点（$\approx 295\text{ FLOPs/Byte}$），证明 <strong>Decode Attention 严格受限于 HBM 内存带宽</strong>。<code>flash_attn_with_kvcache</code> 在内核寄存器层把同一组 $g$ 个 Query head 映射到同一个 KV head（无需在显存中 <code>repeat_interleave</code> 复制 KV 张量），直接将 HBM 读流量压低 $g$ 倍、解码注意力吞吐提升近 $g$ 倍。</p>
+<ol start="2">
+<li><strong>FlashDecoding（Split-KV）解决小 Batch SM 空闲问题</strong>：
+传统 FlashAttention 仅沿 $(B, H_{kv})$ 维并行分配 Thread Block。当 $B = 2, H_{kv} = 4$ 时，仅产生 8 个 CTA，在拥有 132 个 SM 的 H100 上利用率不足 $7\%$！
+<code>flash_attn_with_kvcache</code> 内置 FlashDecoding：把长上下文 $\bar{L}$ 沿 KV 序列维均匀切成 $S$ 段分配给多个 SM 并行扫描，第 $k$ 段独立产出局部输出 $O_k$ 与局部对数指数和（Log-Sum-Exp）$\text{LSE}_k = \ln \sum_{j \in \text{chunk}_k} e^{s_j}$；随后一个极轻量的归约内核利用 Online Softmax 结合律在常数时间内精确合并：</li>
+</ol>
+<p>\[\text{LSE} = \ln \sum_{k=1}^{S} e^{\text{LSE}_k}, \qquad O = \sum_{k=1}^{S} e^{\text{LSE}_k - \text{LSE}} \, O_k\]</p>
+<p>这样即使在 $B=1$ 的单并发长上下文场景下，也能打满整卡 HBM 带宽。</p>
+</div>
+<hr>
+<h2 id="step-4-vllm-v1-生产级延伸多架构统一注意力抽象"><span class="step-badge">Step 4</span> vLLM V1 生产级延伸：多架构统一注意力抽象</h2>
+<p><code>nano-vllm</code> 的 <code>layers/attention.py</code> 绑定了单一的 FlashAttention 2 接口，且假设单个 step 要么全是 Prefill、要么全是 Decode。但生产级 <code>vLLM V1</code> 需要同时支撑 <strong>Chunked Prefill + Decode 单步混合调度</strong>、<strong>FP8 / NVFP4 KV 量化</strong>、<strong>Hopper FA3 / Blackwell FA4 / FlashInfer / ROCm AITER</strong>、<strong>Sliding Window / Attention Sink / 多模态 PrefixLM</strong> 以及 <strong>DeepSeek MLA（Multi-head Latent Attention）</strong>。</p>
+<p>阅读 <code>upstream-vllm/vllm/v1/attention/</code> 与 <code>docs/design/attention_backends.md</code>，可以看到 vLLM V1 用四层清晰抽象取代了硬编码的 <code>Attention</code> 类：</p>
+<h3 id="41-后端抽象与四级架构vllmv1attentionbackendpy-amp-selectorpy">4.1 后端抽象与四级架构（<code>vllm/v1/attention/backend.py</code> &amp; <code>selector.py</code>）</h3>
+<ol>
+<li><strong><code>AttentionBackend</code> + <code>validate_configuration()</code></strong>：
+每个后端（在 <code>vllm/v1/attention/backends/registry.py</code> 的 <code>AttentionBackendEnum</code> 中注册，包含 <code>FLASH_ATTN</code>、<code>FLASHINFER</code>、<code>TRITON_ATTN</code>、<code>TRITON_FLASH_ATTN</code>、<code>TRITON_FLASHINFER</code>、<code>FLASHMLA</code>、<code>FLASHINFER_MLA</code> 等数十种）声明自身支持的 <code>head_size</code>、<code>dtype</code>、<code>kv_cache_dtype</code>、<code>block_size</code>（支持 <code>MultipleOf(16)</code> 等约束）、<code>compute_capability</code>、滑动窗口、Sink 与 MLA 能力。<code>selector.py</code> 中的 <code>get_attn_backend()</code> 构造 <code>AttentionSelectorConfig</code>，按硬件平台优先级遍历并调用 <code>validate_configuration()</code> 自动选择首个兼容后端。</li>
+<li><strong><code>CommonAttentionMetadata</code>（单步统一批次抽象）</strong>：
+对比 <code>nano-vllm</code> 的 <code>Context</code>，<code>vllm/v1/attention/backend.py</code> 中的 <code>CommonAttentionMetadata</code> <strong>彻底移除了 <code>is_prefill</code> 布尔标志</strong>：
+<ul>
+<li>无论一个 batch 中同时包含 1 条 2048-token 的 Chunked Prefill、32 条 1-token 的 Decode、还是 4 条 5-token 的 Speculative Decode 验证请求，全都被统一编码为 <code>query_start_loc</code>（即 <code>cu_seqlens_q</code>）、<code>seq_lens</code>（每条请求的完整上下文长度）、<code>block_table_tensor</code> 与 <code>slot_mapping</code>。</li>
+</ul>
+</li>
+<li><strong><code>AttentionMetadataBuilder</code> 与 <code>AttentionCGSupport</code></strong>：
+不同后端对元数据和 CUDA Graph 的需求不同。<code>AttentionMetadataBuilder</code> 将通用的 <code>CommonAttentionMetadata</code> 转换为后端专属元数据（如 <code>FlashAttentionMetadata</code>），并通过四级枚举 <code>AttentionCGSupport</code> 声明图捕获能力：
+<ul>
+<li><code>ALWAYS</code>（如 FA3 / FA4）：支持任意混合 Prefill+Decode 的全量 CUDA Graph；</li>
+<li><code>UNIFORM_BATCH</code>（如 FA2 / 部分 Spec-Decode 路径）：仅支持批次内所有请求 <code>query_len</code> 相同的图；</li>
+<li><code>UNIFORM_SINGLE_TOKEN_DECODE</code>：仅支持纯 <code>query_len == 1</code> 的 Decode 图（等价于 <code>nano-vllm</code> 的做法）；</li>
+<li><code>NEVER</code>：不支持注意力层进全量 CUDA Graph。</li>
+</ul>
+</li>
+<li><strong><code>AttentionImpl</code> 与算子融合钩子</strong>：
+基类 <code>AttentionImpl</code> 除了定义 <code>forward(...)</code> 外，还暴露了 <code>fused_qk_norm_rope_kvcache_supported()</code>、<code>fused_rope_kvcache_supported()</code>、<code>fused_output_quant_supported()</code> 等编译期钩子，允许 <code>torch.compile</code> 融合 Pass 将 <code>QKNorm + RoPE + KV Cache 写入</code> 合并为单个内核，消除 <code>nano-vllm</code> 中 <code>q_norm</code>、<code>k_norm</code>、<code>rotary_emb</code>、<code>store_kvcache</code> 之间的 4 次 HBM 往返。</li>
+</ol>
+<h3 id="42-生产级四大代表后端对比">4.2 生产级四大代表后端对比</h3>
+<ul>
+<li><strong>Unified FlashAttention（<code>vllm/v1/attention/backends/flash_attn.py</code>）</strong>：
+<ul>
+<li><strong>KV 写入解耦</strong>：<code>FlashAttentionBackend.forward_includes_kv_cache_update = False</code>，由 <code>FlashAttentionImpl.do_kv_cache_update()</code> 调用 <code>reshape_and_cache_flash()</code> 完成散射写入，并原生支持 FP8 KV 量化缩放因子（<code>layer._k_scale</code> / <code>layer._v_scale</code>）。</li>
+<li><strong>统一前向 + AOT 调度</strong>：<code>FlashAttentionImpl.forward()</code> 不再拆分 prefill/decode 分支，而是统一调用 <code>flash_attn_varlen_func(..., cu_seqlens_q=cu_seqlens_q, seqused_k=seqused_k, block_table=block_table, scheduler_metadata=scheduler_metadata, fa_version=...)</code>。在 Hopper（SM90）FA3 上，<code>FlashAttentionMetadataBuilder._get_scheduler_metadata()</code> 提前计算 Split-KV 调度计划并拷贝至持久化 buffer <code>self.scheduler_metadata</code>，配合固定的 <code>max_num_splits</code>，让混合批次也能安全跑进全量 CUDA Graph；在 Blackwell（SM100+）FA4 上，进一步支持 CuTE-DSL <code>mask_mod</code> 实现零膨胀的 token 级多模态双向掩码（<code>mm_prefix</code>）与 R-SWA 掩码。</li>
+</ul>
+</li>
+<li><strong>FlashInfer（<code>vllm/v1/attention/backends/flashinfer.py</code>）</strong>：
+封装 <code>BatchPrefillWithPagedKVCacheWrapper</code> 与 <code>BatchDecodeWithPagedKVCacheWrapper</code>，并在 SM90/SM100 上自动路由至 XQA / <code>trtllm_batch_decode_with_kv_cache</code> / <code>trtllm_batch_context_with_kv_cache</code>，原生支持 FP8 与 NVFP4 量化 KV Cache（<code>nvfp4_quantize_append_paged_kv_cache_with_slot_mapping</code>）。</li>
+<li><strong>Composite 复合路由后端（<code>vllm/v1/attention/backends/composite.py</code>）</strong>：
+针对多模态 PrefixLM（如 Gemma 4），<code>TRITON_FLASH_ATTN</code>（Hopper）与 <code>TRITON_FLASHINFER</code>（Blackwell）通过 <code>create_composite_attention_backend</code> 与 <code>MMPrefixAttentionRouting</code> 共享同一份 KV Cache：仅当当前 batch 的 query 包含图像双向注意力区间时才切入 Triton 内核，普通因果文本 Prefill 与 Decode 仍走高速 FA4 或 FlashInfer。</li>
+<li><strong>MLA 专用后端与状态合并（<code>vllm/v1/attention/backends/mla/</code> &amp; <code>ops/merge_attn_states.py</code>）</strong>：
+针对 DeepSeek 系列低秩潜变量压缩 KV，MLA 将 Prefill 与 Decode 拆分为独立可选后端（Prefill 走 <code>FLASH_ATTN</code> / <code>FLASHINFER</code> / TRT-LLM Ragged，Decode 走 <code>FLASHMLA</code> / <code>TRITON_MLA</code> / <code>FLASHINFER_MLA</code> 以及稀疏索引后端 <code>FLASHMLA_SPARSE</code>）。值得一提的是，早期 V1 曾利用 <code>common_prefix_len</code> 与 <code>merge_attn_states</code> 实现 <strong>Cascade Attention</strong>（把多条请求共享的超长系统前缀与各自后缀拆成两次注意力再用 LSE 合并，大幅降低重复读前缀 KV 的 HBM 流量）；而在最新上游 <code>vllm/v1/attention/backend.py</code> 中，<code>common_prefix_len</code> 参数已标记为 deprecated（恒为 <code>0</code>），但 <code>vllm/v1/attention/ops/merge_attn_states.py</code> 仍在 <strong>DCP（Decode Context Parallelism）</strong> 中承担将跨卡历史 KV 分片与当前新 token 注意力按 LSE 精确归约的核心职责。</li>
+</ul>
+<div class="compare-grid">
+<div class="compare-card"><h4>Nano-vLLM（102 行教学级极简实现）</h4>
+    <ul>
+      <li><strong>元数据传递</strong>：模块级全局 <code>_CONTEXT</code>，依赖 <code>is_prefill</code> 严格分离 Prefill 与 Decode 步。</li>
+      <li><strong>KV 写入</strong>：手写 21 行 Triton <code>store_kvcache_kernel</code>，仅支持 FP16/BF16、要求 <code>D</code> 为 2 的幂。</li>
+      <li><strong>内核调度</strong>：固定 <code>flash_attn_varlen_func</code> + <code>flash_attn_with_kvcache</code> 双分支，无量化、无滑动窗口、无 MLA。</li>
+      <li><strong>CUDA Graph</strong>：仅覆盖纯 Decode（相当于 <code>UNIFORM_SINGLE_TOKEN_DECODE</code>）。</li>
+    </ul></div>
+<div class="compare-card"><h4>vLLM V1（生产级多硬件统一架构）</h4>
+    <ul>
+      <li><strong>元数据传递</strong>：<code>CommonAttentionMetadata</code> 统一编码 Chunked Prefill + Decode + Spec-Decode，由 <code>AttentionMetadataBuilder</code> 转译。</li>
+      <li><strong>KV 写入</strong>：<code>reshape_and_cache_flash</code> / NVFP4 融合写入，支持 <code>torch.compile</code> 融合 <code>QKNorm+RoPE+KVCache</code>。</li>
+      <li><strong>内核调度</strong>：<code>AttentionBackendEnum</code> 按平台自动选择 FA3/FA4、FlashInfer/TRTLLM-Gen、Composite、MLA 及其稀疏变体。</li>
+      <li><strong>CUDA Graph</strong>：支持 <code>AttentionCGSupport.ALWAYS</code> + FA3 AOT <code>scheduler_metadata</code> 全量图捕获。</li>
+    </ul></div>
+</div>
+<hr>
+<h2 id="工程自检与思考题">工程自检与思考题</h2>
+<details class="problem-details"><summary>思考题 1：如果 TP 切分后出现 <code>num_kv_heads = 3, head_dim = 128</code>（<code>D = 384</code>），<code>store_kvcache_kernel</code> 会发生什么？如何修复？</summary><div class="details-body"><p><strong>故障分析</strong>：
+在 Triton 中，<code>tl.arange(0, D)</code> 严格要求区间长度 <code>D</code> 是 <strong>2 的整数次幂</strong>（因为底层需要映射到 warp 级向量宽度与寄存器布局）。当 <code>D = 384</code> 时，Triton JIT 编译阶段会直接抛出 <code>ValueError: arange's range must be a power of 2</code>。</p>
+<p><strong>最小代价修复方案</strong>：
+将编译期常量改为 <code>BLOCK_D: tl.constexpr = triton.next_power_of_2(D)</code>，并同时把真实的 <code>D: tl.constexpr</code> 传入内核，使用掩码保护越界元素：</p>
+<pre><code class="hljs language-python">offs = tl.arange(<span class="hljs-number">0</span>, BLOCK_D)
+mask = offs &lt; D
+key = tl.load(key_ptr + idx * key_stride + offs, mask=mask)
+value = tl.load(value_ptr + idx * value_stride + offs, mask=mask)
+tl.store(k_cache_ptr + slot * D + offs, key, mask=mask)
+tl.store(v_cache_ptr + slot * D + offs, value, mask=mask)
+</code></pre>
+<p>当 <code>D</code> 本身已是 2 的幂时，<code>BLOCK_D == D</code>，<code>mask</code> 在编译期常量折叠为全 <code>True</code>，零额外开销；当 <code>D</code> 非 2 的幂（如 384 → <code>BLOCK_D = 512</code>）时既能正常编译，又不会越界读写下一个 token 的显存。</p>
+</div></details>
+<details class="problem-details"><summary>思考题 2：Prefill 命中 Prefix Cache 时，如果删掉 <code>k, v = k_cache, v_cache</code> 或把 <code>store_kvcache</code> 移到 <code>flash_attn_varlen_func</code> 之后，分别会引发什么 bug？</summary><div class="details-body"><ol>
+<li><strong>若删掉 <code>if context.block_tables is not None: k, v = k_cache, v_cache</code></strong>：
+<code>flash_attn_varlen_func</code> 收到非空的 <code>block_table</code>，会按 4D Paged KV Cache 格式 <code>(num_blocks, block_size, H_kv, d)</code> 去解析传入的 <code>k, v</code>；但未替换时的 <code>k, v</code> 实际上是 3D 张量 <code>(sum(L_q), H_kv, d)</code>，直接触发维度/形状断言失败崩溃！即便强行不传 <code>block_table</code>，也因为 <code>cu_seqlens_k[-1] &gt; k.shape[0]</code> 导致越界读取或完全丢弃缓存前缀。</li>
+<li><strong>若把 <code>store_kvcache</code> 移到 <code>flash_attn_varlen_func</code> 之后</strong>：
+<ul>
+<li>在无 Prefix Cache 命中时似乎能跑通（因为直接读新鲜 <code>k, v</code>）；</li>
+<li>一旦命中 Prefix Cache 或进入 Decode 阶段，<code>k_cache</code>/<code>v_cache</code> 里<strong>尚未写入本次新 token 的 $K, V$</strong>！此时 <code>flash_attn_varlen_func</code>（读缓存后缀部分）和 <code>flash_attn_with_kvcache</code>（读 <code>context_lens</code> 最后一个位置）都会读到物理块池里残留的<strong>未初始化垃圾值或旧请求的脏 KV</strong>，导致模型输出彻底损坏却不会抛出任何报错。因此 <code>store_kvcache</code> 必须严格先于注意力计算执行。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 3：CUDA Graph 回放时（假设 <code>bs = 10</code> 命中 <code>graph_bs = 16</code>），<code>slot_mapping[10:16] = -1</code> 和 <code>context_lens[10:16] = 0</code> 分别保护了什么？删掉其中一个会怎样？</summary><div class="details-body"><p>这两条初始化（位于 <code>model_runner.py</code> 第 206、208 行）构成前后两道独立防线：</p>
+<ol>
+<li><strong><code>graph_vars[&quot;slot_mapping&quot;].fill_(-1)</code> 保护 <code>store_kvcache_kernel</code></strong>：
+图回放时 <code>store_kvcache_kernel</code> 的 Grid 固定为 <code>(16,)</code>。索引 <code>10..15</code> 的假 token 靠 <code>slot == -1</code> 提前 <code>return</code>。若删掉 <code>fill_(-1)</code>，则 <code>slot_mapping[10:16]</code> 会残留上一步大 batch（比如上一步 <code>bs = 16</code>）留下的真实物理槽位号，导致假 token 的 $K, V$ <strong>静默覆写正在运行的其他请求的 KV Cache</strong>！</li>
+<li><strong><code>graph_vars[&quot;context_lens&quot;].zero_()</code> 保护 <code>flash_attn_with_kvcache</code></strong>：
+图回放时 <code>flash_attn_with_kvcache</code> 同样对 16 个 batch 槽位发起计算。索引 <code>10..15</code> 的 <code>context_lens</code> 为 0 时内核直接跳过 KV 遍历。若删掉 <code>zero_()</code>，<code>context_lens[10:16]</code> 会残留上一步的旧长度，且 <code>block_tables[10:16]</code> 也残留旧块号（甚至 <code>-1</code> 填充值），内核可能解引用 <code>-1</code> 块号引发 <code>CUDA illegal memory access</code> 崩溃，或白白消耗大量无意义的 HBM 带宽读取已释放物理块。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 4：<code>Qwen3Attention.forward</code> 第 87 行仅用 <code>o.flatten(1, -1)</code> 如何同时兼容 Prefill 与 Decode 两种不同维度的注意力输出？</summary><div class="details-body"><p>追踪 <code>Attention.forward</code> 的返回形状：</p>
+<ul>
+<li><strong>Prefill 路径</strong>：输入 <code>q</code> 为 3D 打包张量 <code>(N, num_heads, head_dim)</code>，<code>flash_attn_varlen_func</code> 返回 3D 张量 <code>o</code>，形状 <code>(N, num_heads, head_dim)</code>。调用 <code>o.flatten(1, -1)</code> 将第 1 维至最后一维合并，得到 <code>(N, num_heads * head_dim)</code>。</li>
+<li><strong>Decode 路径</strong>：输入 <code>q</code> 为 <code>(B, num_heads, head_dim)</code>，经 <code>q.unsqueeze(1)</code> 变为 4D <code>(B, 1, num_heads, head_dim)</code>，<code>flash_attn_with_kvcache</code> 返回 4D 张量 <code>o</code>，形状 <code>(B, 1, num_heads, head_dim)</code>。调用 <code>o.flatten(1, -1)</code> 将 <code>(1, num_heads, head_dim)</code> 合并为一维，结果恰好是 <code>(B, num_heads * head_dim)</code>（且在 Decode 步 $N = B$）！</li>
+</ul>
+<p><strong>隐含前提</strong>：这要求 Decode 步每个请求严格只有 <code>seqlen_q == 1</code>。一旦扩展到 Speculative Decoding（每请求验证 $k > 1$ 个 draft token，<code>o</code> 形状变为 <code>(B, k, num_heads, head_dim)</code>），<code>o.flatten(1, -1)</code> 会把 <code>k</code> 也压进特征维变成 <code>(B, k * H_q * d)</code> 而报错——这也是 vLLM V1 全面转向统一 3D 变长表示 <code>(num_actual_tokens, num_heads, head_dim)</code> + <code>flash_attn_varlen_func</code> 的根本动因之一。</p>
+</div></details>
+<div class="takeaway"><p><strong>本章核心结论</strong>：</p>
+<ul>
+  <li><strong>控制面与计算面的干净边界</strong>：<code>utils/context.py</code> 用 27 行全局 <code>Context</code> 解耦了模型结构与 PagedAttention 调度，并让静态图捕获与原地 buffer 更新成为可能。</li>
+  <li><strong>零拷贝散射写入的本质</strong>：<code>store_kvcache_kernel</code> 通过放宽 <code>stride(0)</code>、仅约束单 token 内连续性，避免了 <code>qkv.split</code> 后 <code>v</code> 的显存重排；借助 <code>slot == -1</code> 守护 CUDA Graph 安全。</li>
+  <li><strong>一页表服务三场景</strong>：无缓存 Prefill 直读新鲜 <code>k, v</code>，命中前缀缓存时切换 <code>k_cache, v_cache</code> 并依赖 FlashAttention 右下角因果对齐，Decode 依赖原生 GQA + FlashDecoding Split-KV 压榨 HBM 带宽。</li>
+  <li><strong>迈向 vLLM V1</strong>：生产引擎将双分支收敛为统一的 <code>CommonAttentionMetadata</code> + 变长页表内核，配合 <code>AttentionBackend</code> 注册验证、FA3/FA4 AOT 调度元数据、FlashInfer/Composite/MLA 多后端矩阵，实现对混合批次、低比特量化与前沿模型结构的全面覆盖。</li>
+</ul></div>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <a class="pager-card pager-prev" href="../model-runner-ipc/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 4：ModelRunner 与共享内存 IPC</span></a>
+    <a class="pager-card pager-next" href="../cuda-graph-capture/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 6：CUDA Graph 捕获与回放</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-utilscontextpy全局注意力上下文与-cuda-graph-解耦">Step 1 utils/context.py：全局注意力上下文与 CUDA Graph 解耦</a></li><li class="toc-h3"><a href="#11-八个元数据字段的精确语义与生命周期">1.1 八个元数据字段的精确语义与生命周期</a></li><li class="toc-h3"><a href="#12-为什么采用模块级全局-context而不是层层传参">1.2 为什么采用模块级全局 _CONTEXT，而不是层层传参？</a></li><li class="toc-h2"><a href="#step-2-triton-storekvcachekernel零拷贝槽位映射写入">Step 2 Triton store_kvcache_kernel：零拷贝槽位映射写入</a></li><li class="toc-h3"><a href="#21-网格划分与单-program-向量化策略">2.1 网格划分与单 Program 向量化策略</a></li><li class="toc-h3"><a href="#22-四条-stride-断言的深层原因为什么不能假设-keystride-d">2.2 四条 Stride 断言的深层原因：为什么不能假设 key_stride == D？</a></li><li class="toc-h3"><a href="#23-if-slot--1-returncuda-graph-填充槽位的安全闸门">2.3 if slot == -1: return：CUDA Graph 填充槽位的安全闸门</a></li><li class="toc-h2"><a href="#step-3-attentionforward-双执行路径varlen-prefill-与-paged-decode">Step 3 Attention.forward 双执行路径：Varlen Prefill 与 Paged Decode</a></li><li class="toc-h3"><a href="#31-启动预热守卫if-kcachenumel-and-vcachenumel">3.1 启动预热守卫：if k_cache.numel() and v_cache.numel():</a></li><li class="toc-h3"><a href="#32-prefill-路径flashattnvarlenfunc-与前缀缓存的双子模式">3.2 Prefill 路径：flash_attn_varlen_func 与前缀缓存的双子模式</a></li><li class="toc-h3"><a href="#33-decode-路径flashattnwithkvcache原生-gqa-与-flashdecoding">3.3 Decode 路径：flash_attn_with_kvcache、原生 GQA 与 FlashDecoding</a></li><li class="toc-h2"><a href="#step-4-vllm-v1-生产级延伸多架构统一注意力抽象">Step 4 vLLM V1 生产级延伸：多架构统一注意力抽象</a></li><li class="toc-h3"><a href="#41-后端抽象与四级架构vllmv1attentionbackendpy-amp-selectorpy">4.1 后端抽象与四级架构（vllm/v1/attention/backend.py &amp;amp; selector.py）</a></li><li class="toc-h3"><a href="#42-生产级四大代表后端对比">4.2 生产级四大代表后端对比</a></li><li class="toc-h2"><a href="#工程自检与思考题">工程自检与思考题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

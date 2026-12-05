@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CUDA Graph 静态图捕获、回放与内存池复用 | Nano-vLLM 交互精学指南</title>
+  <meta name="description" content="消除 Decode 阶段 CPU 发射瓶颈 + vLLM V1 Piecewise CUDA Graph &amp; torch.compile" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('nanovllm-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">Nano-vLLM → vLLM V1</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
+<a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
+<div class="sidebar-group-title">显存与调度核心</div>
+<a class="nav-link" href="../block-manager-prefix-cache/"><span class="nav-part">P2</span><span>BlockManager 与前缀缓存</span></a>
+<a class="nav-link" href="../scheduler-batching/"><span class="nav-part">P3</span><span>Continuous Batching 调度</span></a>
+<div class="sidebar-group-title">执行器与算子内核</div>
+<a class="nav-link" href="../model-runner-ipc/"><span class="nav-part">P4</span><span>ModelRunner 与共享内存 IPC</span></a>
+<a class="nav-link" href="../attention-triton-kv/"><span class="nav-part">P5</span><span>Attention 与 Triton KV</span></a>
+<a class="nav-link active" href="../cuda-graph-capture/"><span class="nav-part">P6</span><span>CUDA Graph 捕获与回放</span></a>
+<div class="sidebar-group-title">模型层与生产演进</div>
+<a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
+<a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
+<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 6</span>
+            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
+          </div>
+          <h1>CUDA Graph 静态图捕获、回放与内存池复用</h1>
+          <p class="chapter-subtitle">消除 Decode 阶段 CPU 发射瓶颈 + vLLM V1 Piecewise CUDA Graph &amp; torch.compile</p>
+        </header>
+        <div class="chapter-body"><p>在现代 LLM 推理引擎中，<strong>Decode 阶段的小/中批量延迟</strong>往往并不取决于 GPU 的浮点算力，甚至在中小模型上连 HBM 显存带宽都尚未打满——真正的瓶颈藏在 CPU 侧逐个向 GPU 发射 CUDA Kernel 的调度链路里。Nano-vLLM 仅用不到 60 行核心代码（<code>nanovllm/engine/model_runner.py</code> 中的 <code>capture_cudagraph()</code> 与 <code>run_model()</code>），就完整实现了静态分桶、逆序共享内存池捕获与零分配就地回放。本章将从底层硬件时序出发，逐行拆解这 60 行代码背后的每一项工程契约，并进一步延伸至生产级 vLLM V1 的 <strong>Piecewise CUDA Graphs</strong> 与 <code>torch.compile</code> 分段编译体系。</p>
+<div class="guide-hero-grid">
+<div class="guide-card accent-red"><div class="guide-card-title">Launch-Bound 瓶颈</div>
+    单步 Decode 触发 340+ 个微小 Kernel，Python → ATen → CUDA 驱动的 CPU 发射开销达数毫秒，导致 GPU SM 长时间空转。</div>
+<div class="guide-card accent-blue"><div class="guide-card-title">逆序捕获 + 共享内存池</div>
+    `for bs in reversed(self.graph_bs):` 从最大桶开始捕获并复用同一个 `graph.pool()`，将 36 张图的激活显存压回单张最大图水平。</div>
+<div class="guide-card accent-green"><div class="guide-card-title">零分配回放与槽位防护</div>
+    静态地址切片覆写 + `slot_mapping.fill_(-1)` + `context_lens.zero_()`，在不破坏运行中序列 KV Cache 的前提下一键 `graph.replay()`。</div>
+<div class="guide-card accent-amber"><div class="guide-card-title">vLLM V1 分段静态图</div>
+    通过 `torch.compile` 按 Attention 算子切图与 `CudaGraphManager` 双模式调度，让 Chunked Prefill 混批与多注意力后端同样消除发射开销。</div>
+</div>
+<hr>
+<h2 id="step-1-第一性原理为什么-decode-阶段是-cpu-launch-bound"><span class="step-badge">Step 1</span> 第一性原理：为什么 Decode 阶段是 CPU Launch-Bound？</h2>
+<p>先沿着 <code>nanovllm/models/qwen3.py</code> 统计一次标准 Decode 前向传播（每个请求只处理 1 个新 Token）究竟要向 GPU 发射多少个独立的 CUDA Kernel：</p>
+<ol>
+<li><strong>输入嵌入层</strong>：1 次 <code>VocabParallelEmbedding</code>（<code>embed_tokens</code>）。</li>
+<li><strong>$L$ 个 <code>Qwen3DecoderLayer</code></strong>（以 Qwen3-0.6B 为例 $L=28$，Qwen3-8B 为 $L=36$），每层包含：
+<ul>
+<li><code>input_layernorm</code>（1 次 fused <code>RMSNorm</code>）</li>
+<li><code>qkv_proj</code>（1 次 <code>QKVParallelLinear</code> GEMM）</li>
+<li><code>q_norm</code> + <code>k_norm</code>（2 次 <code>RMSNorm</code>，当 <code>qkv_bias=False</code> 时激活）</li>
+<li><code>rotary_emb</code>（1 次 <code>@torch.compile</code> 融合 RoPE）</li>
+<li><code>store_kvcache_kernel</code>（1 次 Triton Paged KV 写入内核）</li>
+<li><code>flash_attn_with_kvcache</code>（1 次 Decode Paged Attention 内核）</li>
+<li><code>o_proj</code>（1 次 <code>RowParallelLinear</code> GEMM；若 TP &gt; 1 再加 1 次 NCCL <code>all_reduce</code>）</li>
+<li><code>post_attention_layernorm</code>（1 次 fused Residual-Add + <code>RMSNorm</code>）</li>
+<li><code>gate_up_proj</code>（1 次 <code>MergedColumnParallelLinear</code> GEMM）</li>
+<li><code>SiluAndMul</code>（1 次 <code>@torch.compile</code> 融合激活内核）</li>
+<li><code>down_proj</code>（1 次 <code>RowParallelLinear</code> GEMM；若 TP &gt; 1 再加 1 次 NCCL <code>all_reduce</code>）</li>
+</ul>
+</li>
+<li><strong>输出归一化</strong>：1 次最终 <code>RMSNorm</code>。</li>
+</ol>
+<p>单卡（TP = 1）下每层约 11–12 个 Kernel，多卡（TP &gt; 1）每层约 13–14 个 Kernel。对 28 层模型而言，仅仅生成一个 Token 就需要主线程串行穿越 <strong>Python 解释器 → PyTorch ATen Dispatcher → C++ Wrapper → CUDA Runtime (<code>cudaLaunchKernel</code>)</strong> 约 $N_k \approx 340$ 次；对 36 层模型则超过 430 次。</p>
+<div class="formula-card"><div class="box-label">延迟模型推导 · Launch-Bound 与 Memory-Bound 的交叉点</div>
+<p>设单步 Decode 需发射 $N_k$ 个 Kernel，CPU 侧单次发射开销为 $t_{\text{launch}}$（典型值 $5\text{–}15\,\mu\text{s}$），GPU 侧流式执行总耗时为 $T_{\text{gpu}}(B)$。在理想 CPU-GPU 异步流水线重叠下，Eager 模式单步壁钟延迟受限于两者较大值：</p>
+<p>\[T_{\text{eager}}(B) \approx \max\Big(N_k \cdot t_{\text{launch}},\; T_{\text{gpu}}(B)\Big)\]</p>
+<p>由于小/中批量 Decode 的算术强度极低（每个权重元素只乘以 $B$ 个向量），GPU 执行耗时主要由从 HBM 读取模型权重 $W_{\text{bytes}}$ 与读取全部活跃序列的 KV Cache 决定：</p>
+<p>\[T_{\text{gpu}}(B) \approx \frac{W_{\text{bytes}} + B \cdot \bar{S} \cdot \text{KV}_{\text{tok}}}{\text{BW}_{\text{HBM}}}\]</p>
+<p>其中 $\bar{S}$ 为平均上下文长度，$\text{KV}_{\text{tok}}$ 为单 Token 的全层 KV 字节数，$\text{BW}_{\text{HBM}}$ 为有效显存带宽。代入一组典型实测参数（Qwen3-0.6B BF16，$W_{\text{bytes}} \approx 1.2\text{ GB}$，$N_k = 340$，$t_{\text{launch}} = 8\,\mu\text{s}$，$\text{BW}_{\text{HBM}} \approx 3.0\text{ TB/s}$）：</p>
+<ul>
+<li><strong>CPU 发射下界</strong>：$N_k \cdot t_{\text{launch}} = 340 \times 8\,\mu\text{s} = 2.72\text{ ms}$</li>
+<li><strong>GPU HBM 读取耗时</strong>（$B=16, \bar{S}=1024$）：$T_{\text{gpu}} \approx \frac{1.2\text{ GB} + 0.46\text{ GB}}{3.0\text{ TB/s}} \approx 0.55\text{ ms}$</li>
+</ul>
+<p>此时 $N_k \cdot t_{\text{launch}} \gg T_{\text{gpu}}(B)$，<strong>GPU 有接近 80% 的时间处于空闲饥饿状态</strong>，完全是在等待 CPU 逐个提交指令。只有当批量足够大（或模型极大，如 70B 权重读取本身需要 $\sim 45\text{ ms}$）超过交叉点 $B^*$ 时，引擎才会摆脱 Launch-Bound：</p>
+<p>\[B^* \approx \frac{N_k \cdot t_{\text{launch}} \cdot \text{BW}_{\text{HBM}} - W_{\text{bytes}}}{\bar{S} \cdot \text{KV}_{\text{tok}}}\]</p>
+</div>
+<p><strong>CUDA Graph 的本质解法</strong>：通过 CUDA Stream Capture 机制，在初始化阶段预先录制一次完整前向传播期间提交到 CUDA Stream 上的所有 Kernel 节点及其依赖边（DAG），将其固化为驻留在 GPU 驱动层的可执行图实例 <code>cudaGraphExec_t</code>。推理运行时，CPU 不再逐个调用 Python 与 <code>cudaLaunchKernel</code>，而是通过<strong>单次</strong> <code>graph.replay()</code>（底层即一次 <code>cudaGraphLaunch</code> 系统调用，耗时约 $20\text{–}40\,\mu\text{s}$）将整张包含数百个 Kernel 的计算图一次性提交给 GPU 命令处理器：</p>
+<p>\[T_{\text{graph}}(B) \approx t_{\text{replay}} + T_{\text{gpu}}(B_{\text{bucket}}), \qquad t_{\text{replay}} \approx 0.03\text{ ms} \ll N_k \cdot t_{\text{launch}}\]</p>
+<p>CPU 发射开销被压缩近 <strong>100 倍</strong>，单步延迟立即贴合 GPU 真实硬件带宽上限。</p>
+<div class="intuition-box"><div class="box-label">硬件契约 · CUDA Graph 的三条刚性静态约束</div>
+<p>CUDA Graph 之所以快，是因为它在录制阶段就把所有动态控制流彻底“焊死”在了硬件命令缓冲里，因此要求捕获（Capture）与回放（Replay）之间必须满足三条铁律：</p>
+<ol>
+<li><strong>拓扑与网格尺寸不变</strong>：Kernel 数量、调用顺序以及每个 Kernel 的 Grid / Block 维度（取决于 Tensor Shape）必须完全固定——不能出现依赖数据值的 CPU <code>if</code> 分支或动态形状。</li>
+<li><strong>显存虚拟地址不变</strong>：每个 Kernel 参数中记录的是输入/输出/中间激活张量的裸指针（<code>data_ptr()</code>）。回放前只能向同一块预分配显存<strong>就地写入新数据（in-place copy）</strong>，绝不能传入新分配的张量对象。</li>
+<li><strong>禁止主机同步与延迟初始化</strong>：捕获期间严禁 <code>cudaStreamSynchronize</code>、<code>.item()</code>（D2H 同步读取）以及会触发首次编译或句柄创建的懒加载操作（如首次 cuBLAS/Triton 初始化）。</li>
+</ol>
+</div>
+<hr>
+<h2 id="step-2-静态分桶逆序捕获与共享内存池capturecudagraph-逐行精读"><span class="step-badge">Step 2</span> 静态分桶、逆序捕获与共享内存池：<code>capture_cudagraph()</code> 逐行精读</h2>
+<p>由于 Decode 的实际并发请求数 <code>bs</code> 每一步都在动态变化，而单张 CUDA Graph 只能绑定一个固定的输入形状，Nano-vLLM 采用经典方案：<strong>离散分桶（Bucketing）+ 静态缓冲切片 + 逆序共享内存池</strong>。</p>
+<p>先看 <code>ModelRunner.__init__</code>（<code>nanovllm/engine/model_runner.py</code> 第 28–39 行）中调用 <code>capture_cudagraph()</code> 的上下文环境：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py (L28-L39)</span>
+default_dtype = torch.get_default_dtype()
+torch.set_default_dtype(hf_config.dtype)
+torch.set_default_device(<span class="hljs-string">&quot;cuda&quot;</span>)
+<span class="hljs-variable language_">self</span>.model = Qwen3ForCausalLM(hf_config)
+load_model(<span class="hljs-variable language_">self</span>.model, config.model)
+<span class="hljs-variable language_">self</span>.sampler = Sampler()
+<span class="hljs-variable language_">self</span>.warmup_model()
+<span class="hljs-variable language_">self</span>.allocate_kv_cache()
+<span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.enforce_eager:
+    <span class="hljs-variable language_">self</span>.capture_cudagraph()
+torch.set_default_device(<span class="hljs-string">&quot;cpu&quot;</span>)
+torch.set_default_dtype(default_dtype)
+</code></pre>
+<p>注意两个极其关键的初始化顺序细节：</p>
+<ul>
+<li><strong>默认设备与精度上下文</strong>：第 29–30 行把 PyTorch 全局默认设备和默认 dtype 设为了 <code>&quot;cuda&quot;</code> 与 <code>hf_config.dtype</code>（如 <code>bfloat16</code>），直到第 38 行才恢复回 <code>&quot;cpu&quot;</code>。因此 <code>capture_cudagraph()</code> 中所有裸写的 <code>torch.zeros(...)</code> 都<strong>直接分配在 GPU 显存</strong>上，且未显式指定 <code>dtype</code> 的 <code>outputs</code> 会自动继承 <code>hf_config.dtype</code>。</li>
+<li><strong>必须在 <code>allocate_kv_cache()</code> 之后捕获</strong>：因为 Attention 层的 <code>module.k_cache</code> 和 <code>module.v_cache</code> 指针是在第 35 行才挂载的，CUDA Graph 录制时会把 KV Cache 的基址直接烘焙进 <code>store_kvcache_kernel</code> 与 <code>flash_attn_with_kvcache</code> 的参数表中。</li>
+</ul>
+<p>接下来逐行解剖 <code>capture_cudagraph()</code>（<code>nanovllm/engine/model_runner.py</code> 第 222–257 行）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py (L222-L257)</span>
+<span class="hljs-meta">@torch.inference_mode()</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">capture_cudagraph</span>(<span class="hljs-params">self</span>):
+    config = <span class="hljs-variable language_">self</span>.config
+    hf_config = config.hf_config
+    max_bs = <span class="hljs-built_in">min</span>(<span class="hljs-variable language_">self</span>.config.max_num_seqs, <span class="hljs-number">512</span>)
+    max_num_blocks = (config.max_model_len + <span class="hljs-variable language_">self</span>.block_size - <span class="hljs-number">1</span>) // <span class="hljs-variable language_">self</span>.block_size
+    input_ids = torch.zeros(max_bs, dtype=torch.int64)
+    positions = torch.zeros(max_bs, dtype=torch.int64)
+    slot_mapping = torch.zeros(max_bs, dtype=torch.int32)
+    context_lens = torch.zeros(max_bs, dtype=torch.int32)
+    block_tables = torch.zeros(max_bs, max_num_blocks, dtype=torch.int32)
+    outputs = torch.zeros(max_bs, hf_config.hidden_size)
+    <span class="hljs-variable language_">self</span>.graph_bs = [<span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">4</span>, <span class="hljs-number">8</span>] + <span class="hljs-built_in">list</span>(<span class="hljs-built_in">range</span>(<span class="hljs-number">16</span>, max_bs + <span class="hljs-number">1</span>, <span class="hljs-number">16</span>))
+    <span class="hljs-variable language_">self</span>.graphs = {}
+    <span class="hljs-variable language_">self</span>.graph_pool = <span class="hljs-literal">None</span>
+
+    <span class="hljs-keyword">for</span> bs <span class="hljs-keyword">in</span> <span class="hljs-built_in">reversed</span>(<span class="hljs-variable language_">self</span>.graph_bs):
+        graph = torch.cuda.CUDAGraph()
+        set_context(<span class="hljs-literal">False</span>, slot_mapping=slot_mapping[:bs], context_lens=context_lens[:bs], block_tables=block_tables[:bs])
+        outputs[:bs] = <span class="hljs-variable language_">self</span>.model(input_ids[:bs], positions[:bs])    <span class="hljs-comment"># warmup</span>
+        <span class="hljs-keyword">with</span> torch.cuda.graph(graph, <span class="hljs-variable language_">self</span>.graph_pool):
+            outputs[:bs] = <span class="hljs-variable language_">self</span>.model(input_ids[:bs], positions[:bs])    <span class="hljs-comment"># capture</span>
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.graph_pool <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+            <span class="hljs-variable language_">self</span>.graph_pool = graph.pool()
+        <span class="hljs-variable language_">self</span>.graphs[bs] = graph
+        torch.cuda.synchronize()
+        reset_context()
+
+    <span class="hljs-variable language_">self</span>.graph_vars = <span class="hljs-built_in">dict</span>(
+        input_ids=input_ids,
+        positions=positions,
+        slot_mapping=slot_mapping,
+        context_lens=context_lens,
+        block_tables=block_tables,
+        outputs=outputs,
+    )
+</code></pre>
+<p>这短短 35 行代码里藏着五个教科书级别的工程设计，逐一拆解：</p>
+<h3 id="1-静态缓冲区与首地址不变性l226l233">1. 静态缓冲区与首地址不变性（L226–L233）</h3>
+<p>六个静态 GPU 张量均按最大捕获批量 <code>max_bs = min(self.config.max_num_seqs, 512)</code> 一次性分配，其中 <code>max_num_blocks = ceil(max_model_len / block_size)</code> 覆盖最长序列的块表宽度。</p>
+<p>后续循环中每次传入模型的都是前缀切片，例如 <code>input_ids[:bs]</code>、<code>block_tables[:bs]</code>、<code>outputs[:bs]</code>。在 PyTorch 的 Strided Tensor 布局下，<strong>对第 0 维做从 0 开始的切片不会触发任何内存拷贝，且返回的视图共享完全相同的底层 <code>storage</code> 与 <code>data_ptr()</code> 首地址</strong>。这意味着全部 36 张图共用同一组输入/输出静态地址，彻底消除了按每个分桶分别预分配 I/O 缓冲区的显存浪费。</p>
+<h3 id="2-混合步长分桶策略l234">2. 混合步长分桶策略（L234）</h3>
+<pre><code class="hljs language-python"><span class="hljs-variable language_">self</span>.graph_bs = [<span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">4</span>, <span class="hljs-number">8</span>] + <span class="hljs-built_in">list</span>(<span class="hljs-built_in">range</span>(<span class="hljs-number">16</span>, max_bs + <span class="hljs-number">1</span>, <span class="hljs-number">16</span>))
+</code></pre>
+<p>当 <code>max_bs = 512</code> 时，总共捕获 $4 + 32 = 36$ 张静态图：</p>
+<ul>
+<li><strong>极小批量 <code>[1, 2, 4, 8]</code></strong>：采用 2 的幂次递增，保证低并发交互场景下的低填充率与精细对齐；</li>
+<li><strong>中高批量 <code>[16, 32, 48, ..., 512]</code></strong>：采用线性步长 $\Delta = 16$，兼顾 Tensor Core 对 $M$ 维度的 16 对齐需求（FP16/BF16 MMA 瓦片友好），同时把总捕获图数严格控制在 36 张以内，避免启动耗时过长与驱动元数据膨胀。</li>
+</ul>
+<h3 id="3-核心技巧逆序捕获reversedselfgraphbs与共享-graphpooll238l246">3. 核心技巧：逆序捕获（<code>reversed(self.graph_bs)</code>）与共享 <code>graph_pool</code>（L238–L246）</h3>
+<p>如果每张 CUDA Graph 都独立向 PyTorch CUDA Caching Allocator 申请专属私有内存池（Private Memory Pool），那么 36 张图在捕获过程中分配的中间激活张量（QKV 投影、Attention 输出、MLP 中间态 <code>gate_up</code> 等）就会各自占据互不重叠的显存段。由于<strong>同一时刻 GPU 只会回放其中某一张图</strong>，其余 35 张图的中间激活池在运行期永远处于闲置状态。</p>
+<p>Nano-vLLM 用三行代码彻底解决了这个显存灾难：</p>
+<ol>
+<li><code>for bs in reversed(self.graph_bs):</code> —— <strong>先捕获最大批量 <code>bs = 512</code>，再依次降序捕获 <code>496, 480, ..., 2, 1</code></strong>；</li>
+<li>第一次循环（<code>bs = 512</code>）时 <code>self.graph_pool</code> 为 <code>None</code>，<code>torch.cuda.graph(graph, None)</code> 会创建一个全新的私有内存池并按最大批量的峰值激活需求向 CUDA 驱动申请 Segment；</li>
+<li>第 244–245 行捕获 <code>self.graph_pool = graph.pool()</code>，并在后续全部 35 次较小批量的捕获中作为 <code>pool</code> 参数传入 <code>with torch.cuda.graph(graph, self.graph_pool):</code>。</li>
+</ol>
+<div class="formula-card"><div class="box-label">显存池节省推导 · 独立池 vs 逆序共享池</div>
+<p>设批量 $b$ 单次前向传播所需的峰值中间激活显存为 $M_{\text{act}}(b) \propto b \cdot H_{\text{mid}}$，单张图在 CUDA 驱动侧固化的指令元数据开销为常数 $\delta_{\text{meta}}$（通常仅数百 KB 至 1–2 MB）。记分桶集合为 $\mathcal{B} = \{1, 2, 4, 8, 16, 32, \dots, 512\}$：</p>
+<ul>
+<li>
+<p><strong>独立内存池总显存</strong>：每张图独占自己的激活显存段</p>
+<p>\[M_{\text{indep}} = \sum_{b \in \mathcal{B}} \Big(M_{\text{act}}(b) + \delta_{\text{meta}}\Big) \approx \frac{16 + 512}{2} \cdot 32 \cdot \alpha + 15\alpha + 36\,\delta_{\text{meta}} \approx 8463\,\alpha + 36\,\delta_{\text{meta}}\]</p>
+</li>
+<li>
+<p><strong>逆序共享 <code>graph_pool</code> 总显存</strong>：最大图 $b_{\max} = 512$ 一次性奠定池容量，其余 35 张图的所有中间张量直接复用池内已释放的空闲块（高水位线单调不增）</p>
+<p>\[M_{\text{shared}} = M_{\text{act}}(b_{\max}) + |\mathcal{B}| \cdot \delta_{\text{meta}} = 512\,\alpha + 36\,\delta_{\text{meta}}\]</p>
+</li>
+</ul>
+<p>仅中间激活显存一项，逆序共享池就实现了 <strong>$\frac{8463}{512} \approx 16.5\times$</strong> 的显存压缩！为什么必须<strong>逆序（从大到小）</strong>？因为若按正序 <code>1 → 2 → ... → 512</code> 捕获，小图先在私有池中切分出细碎的小块 Segment，后续更大批量申请大块连续显存时无法复用这些小块，只能不断向底层驱动追加新 Segment，导致严重的外碎片与高水位膨胀；而从 <code>512</code> 逆序向下捕获，第一次就建立起完整的大块连续池，所有更小批量的分配都能 100% 落在已有大块内零扩张复用。</p>
+</div>
+<h3 id="4-warmup-pass-与-dummy-context-的边界考量l240l248">4. Warmup Pass 与 Dummy Context 的边界考量（L240–L248）</h3>
+<p>第 241 行在 <code>with torch.cuda.graph(...)</code> 之前执行了一次看似“多余”的 Eager 前向传播：</p>
+<pre><code class="hljs language-python">outputs[:bs] = <span class="hljs-variable language_">self</span>.model(input_ids[:bs], positions[:bs])    <span class="hljs-comment"># warmup</span>
+<span class="hljs-keyword">with</span> torch.cuda.graph(graph, <span class="hljs-variable language_">self</span>.graph_pool):
+    outputs[:bs] = <span class="hljs-variable language_">self</span>.model(input_ids[:bs], positions[:bs])    <span class="hljs-comment"># capture</span>
+</code></pre>
+<p>这一行绝对不能省：</p>
+<ul>
+<li><strong>驱逐懒初始化与 JIT 编译</strong>：PyTorch 的 <code>RMSNorm</code> / <code>SiluAndMul</code> / <code>RotaryEmbedding</code> 带有 <code>@torch.compile</code>，<code>store_kvcache_kernel</code> 是 Triton JIT 内核，cuBLASLt 也可能针对特定 <code>(M=bs, N, K)</code> 形状首次搜索 GEMM 算法并分配 Workspace。如果把这些操作放进 <code>torch.cuda.graph</code> 上下文，它们内部的 CPU-GPU 同步或全局内存分配会立即触发 <code>RuntimeError: CUDA error: operation not permitted when stream is capturing</code>。</li>
+<li><strong>Dummy Buffers 的合法性</strong>：捕获发生在 <code>allocate_kv_cache()</code> 之后、引擎接收任何真实请求之前。此时 <code>slot_mapping</code>、<code>block_tables</code>、<code>context_lens</code> 均初始化为全 0：
+<ul>
+<li><code>slot_mapping</code> 全 0 意味着捕获时 <code>store_kvcache_kernel</code> 会向物理块 0 的第 0 槽位写入哑数据——因为物理块 0 已真实分配，不会越界，且随后业务请求分配块 0 时会直接覆盖该槽位；</li>
+<li><code>context_lens</code> 全 0 在 <code>flash_attn_with_kvcache</code>（FlashAttention v2）中能够安全启动内核并跳过 KV 块读取。但在部分其他注意力后端（如 FlashInfer、早期版本变体或需要强制走满 KV 读取路径的内核）中，常需在捕获前显式设置 <code>context_lens.fill_(1)</code>，以防止后端针对 <code>seqlen == 0</code> 在 Host 侧直接跳过内核发射，导致真正回放 <code>context_lens &gt; 0</code> 时图内缺少该算子。</li>
+</ul>
+</li>
+<li><strong>循环末尾同步</strong>：第 247 行 <code>torch.cuda.synchronize()</code> 确保当前图的捕获与内部流状态完全收敛，随后 <code>reset_context()</code> 清理全局 <code>_CONTEXT</code>。</li>
+</ul>
+<h3 id="5-多卡环境下的安全析构exitl50l59">5. 多卡环境下的安全析构：<code>exit()</code>（L50–L59）</h3>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py (L50-L59)</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">exit</span>(<span class="hljs-params">self</span>):
+    <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.world_size &gt; <span class="hljs-number">1</span>:
+        <span class="hljs-variable language_">self</span>.shm.close()
+        dist.barrier()
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.rank == <span class="hljs-number">0</span>:
+            <span class="hljs-variable language_">self</span>.shm.unlink()
+    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.enforce_eager:
+        <span class="hljs-keyword">del</span> <span class="hljs-variable language_">self</span>.graphs, <span class="hljs-variable language_">self</span>.graph_pool
+    torch.cuda.synchronize()
+    dist.destroy_process_group()
+</code></pre>
+<p>第 56–57 行特意在 <code>torch.cuda.synchronize()</code> 和 <code>dist.destroy_process_group()</code> <strong>之前</strong>显式删除 <code>self.graphs, self.graph_pool</code>。当 <code>tensor_parallel_size &gt; 1</code> 时，每张 CUDA Graph 内部都录制了依赖 NCCL 通信器句柄的 <code>dist.all_reduce</code> 节点；如果先销毁进程组再由 Python GC 异步回收 <code>self.graphs</code>，NCCL 通信器析构阶段极易因悬空图引用而死锁或段错误。先显式销毁图对象与私有池，再同步流、最后销毁 NCCL 进程组，是分布式 CUDA Graph 生命周期管理的标准范式。</p>
+<hr>
+<h2 id="step-3-分桶对齐零分配回放与槽位防护preparedecode-与-runmodel"><span class="step-badge">Step 3</span> 分桶对齐、零分配回放与槽位防护：<code>prepare_decode()</code> 与 <code>run_model()</code></h2>
+<p>先用下面的交互模拟器直观感受不同 Decode 实际批量 <code>bs</code> 与每步 Kernel 数下，分桶对齐的填充比例与 CPU 发射延迟的断崖式下降：</p>
+<div class="interactive-widget" data-widget="nv-cudagraph-sim"></div>
+<div class="formula-card"><div class="box-label">数学界定 · 分桶填充浪费上界（Padding Overhead Upper Bound）</div>
+<p>给定分桶表 $\mathcal{B} = \{1, 2, 4, 8\} \cup \{16k \mid k = 1, 2, \dots, 32\}$，运行时对实际批量 $b \in [1, 512]$ 选取最小覆盖桶 $b_{\text{graph}} = \min\{x \in \mathcal{B} \mid x \ge b\}$：</p>
+<ul>
+<li>
+<p><strong>线性分桶区（$b > 16$，步长 $\Delta = 16$）</strong>：$b_{\text{graph}} = 16 \lceil b / 16 \rceil$，填充槽位数 $p = b_{\text{graph}} - b \in [0, 15]$。因此额外算力与填充槽位相对于有效批量的比例严格满足：</p>
+<p>\[\frac{b_{\text{graph}} - b}{b} \le \frac{15}{b}\]</p>
+<p>而填充槽位占整张图宽度的比例为 $\frac{p}{b_{\text{graph}}} \le \frac{15}{b_{\text{graph}}}$。例如在 $b = 17$（命中 $b_{\text{graph}} = 32$）的最坏临界点，相对浪费为 $15/17$（占图宽 $46.9\%$）；但当 $b = 241$（命中 $b_{\text{graph}} = 256$）时，相对浪费已迅速衰减至 $15/241 = 6.2\%$。</p>
+</li>
+<li>
+<p><strong>关键洞察</strong>：在小批量区（如 $b = 5 \to 8$ 或 $b = 17 \to 32$），虽然名义填充率看起来偏高，但线性层 GEMM 此时处于极度 <strong>Memory-Bound</strong> 状态——主要耗时来自从 HBM 读取固定大小的权重矩阵 $W$，多算 3 个或 15 个填充行的额外延迟微乎其微，远小于消除 340+ 次 CPU Kernel 发射所省下的 $2\text{–}4\text{ ms}$！</p>
+</li>
+</ul>
+</div>
+<p>接下来联合阅读 <code>prepare_decode()</code>（L172–L188）与 <code>run_model()</code>（L195–L212），看清数据如何从调度器流向静态图，再安全返回 Logits：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py (L172-L212)</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">prepare_decode</span>(<span class="hljs-params">self, seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>]</span>):
+    input_ids = []
+    positions = []
+    slot_mapping = []
+    context_lens = []
+    <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs:
+        input_ids.append(seq.last_token)
+        positions.append(<span class="hljs-built_in">len</span>(seq) - <span class="hljs-number">1</span>)
+        context_lens.append(<span class="hljs-built_in">len</span>(seq))
+        slot_mapping.append(seq.block_table[-<span class="hljs-number">1</span>] * <span class="hljs-variable language_">self</span>.block_size + seq.last_block_num_tokens - <span class="hljs-number">1</span>)
+    input_ids = torch.tensor(input_ids, dtype=torch.int64, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+    positions = torch.tensor(positions, dtype=torch.int64, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+    slot_mapping = torch.tensor(slot_mapping, dtype=torch.int32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+    context_lens = torch.tensor(context_lens, dtype=torch.int32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+    block_tables = <span class="hljs-variable language_">self</span>.prepare_block_tables(seqs)
+    set_context(<span class="hljs-literal">False</span>, slot_mapping=slot_mapping, context_lens=context_lens, block_tables=block_tables)
+    <span class="hljs-keyword">return</span> input_ids, positions
+
+<span class="hljs-meta">@torch.inference_mode()</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">run_model</span>(<span class="hljs-params">self, input_ids: torch.Tensor, positions: torch.Tensor, is_prefill: <span class="hljs-built_in">bool</span></span>):
+    <span class="hljs-keyword">if</span> is_prefill <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.enforce_eager <span class="hljs-keyword">or</span> input_ids.size(<span class="hljs-number">0</span>) &gt; <span class="hljs-number">512</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.model.compute_logits(<span class="hljs-variable language_">self</span>.model(input_ids, positions))
+    <span class="hljs-keyword">else</span>:
+        bs = input_ids.size(<span class="hljs-number">0</span>)
+        context = get_context()
+        graph = <span class="hljs-variable language_">self</span>.graphs[<span class="hljs-built_in">next</span>(x <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.graph_bs <span class="hljs-keyword">if</span> x &gt;= bs)]
+        graph_vars = <span class="hljs-variable language_">self</span>.graph_vars
+        graph_vars[<span class="hljs-string">&quot;input_ids&quot;</span>][:bs] = input_ids
+        graph_vars[<span class="hljs-string">&quot;positions&quot;</span>][:bs] = positions
+        graph_vars[<span class="hljs-string">&quot;slot_mapping&quot;</span>].fill_(-<span class="hljs-number">1</span>)
+        graph_vars[<span class="hljs-string">&quot;slot_mapping&quot;</span>][:bs] = context.slot_mapping
+        graph_vars[<span class="hljs-string">&quot;context_lens&quot;</span>].zero_()
+        graph_vars[<span class="hljs-string">&quot;context_lens&quot;</span>][:bs] = context.context_lens
+        graph_vars[<span class="hljs-string">&quot;block_tables&quot;</span>][:bs, :context.block_tables.size(<span class="hljs-number">1</span>)] = context.block_tables
+        graph.replay()
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.model.compute_logits(graph_vars[<span class="hljs-string">&quot;outputs&quot;</span>][:bs])
+</code></pre>
+<p>请重点审视 <code>run_model()</code> 的每一行，理解<strong>删掉任何一行会导致什么灾难性 Bug</strong>：</p>
+<h3 id="1-eager-回退分支l197l198">1. Eager 回退分支（L197–L198）</h3>
+<p>当满足 <code>is_prefill</code>、<code>self.enforce_eager</code> 或 <code>input_ids.size(0) &gt; 512</code> 任一条件时，直接走 Eager 执行：</p>
+<ul>
+<li><strong>Prefill 阶段</strong>：变长打包后的总 Token 数与 <code>cu_seqlens_q</code> / <code>max_seqlen_q</code> 组合空间极大，且 Prefill 是高度 Compute-Bound 的大矩阵乘法，GPU 耗时动辄数十毫秒，CPU 发射开销占比不足 1%，完全不需要为 Prefill 捕获全图；</li>
+<li><strong><code>bs &gt; 512</code></strong>：当单步 Decode 并发超过 512 条序列时，读取数百条序列的 KV Cache 加上大批量 GEMM 耗时已经远高于 CPU 发射耗时（跨过 Step 1 中的交叉点 $B^*$），回退 Eager 既省下巨幅静态缓冲显存又几乎不损失吞吐。</li>
+</ul>
+<h3 id="2-就地覆写与双保险防护l204l210">2. 就地覆写与双保险防护（L204–L210）</h3>
+<p><code>prepare_decode()</code> 为当前批次动态创建了长度为 <code>bs</code> 的 GPU 张量（以及宽度为当前批次最大块数 <code>max_len</code> 的 <code>block_tables</code>），而静态图在捕获时绑定的是 <code>self.graph_vars</code> 中最大尺寸的固定显存地址。因此第 204–210 行执行零分配的 D2D 就地切片拷贝，其中藏着两道至关重要的<strong>填充行隔离防线</strong>：</p>
+<ol>
+<li><strong>KV 写入防护：<code>graph_vars[&quot;slot_mapping&quot;].fill_(-1)</code>（L206–L207）</strong>
+对照 <code>nanovllm/layers/attention.py</code> 第 21–23 行的 Triton 内核：<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/layers/attention.py (L21-L23)</span>
+idx = tl.program_id(<span class="hljs-number">0</span>)
+slot = tl.load(slot_mapping_ptr + idx)
+<span class="hljs-keyword">if</span> slot == -<span class="hljs-number">1</span>: <span class="hljs-keyword">return</span>
+</code></pre>
+当静态图按 <code>graph_bs</code> 回放时，<code>store_kvcache_kernel</code> 会启动 <code>graph_bs</code> 个 Triton Program，覆盖索引 <code>0</code> 到 <code>graph_bs - 1</code>。对于有效行 <code>0..bs-1</code>，第 207 行写入真实物理槽位；对于填充行 <code>bs..graph_bs-1</code>，第 206 行已将其全部置为 <code>-1</code>，使对应线程块在首条判断即直接 <code>return</code>，<strong>绝不触碰任何物理 KV Cache 槽位</strong>！</li>
+<li><strong>KV 读取防护：<code>graph_vars[&quot;context_lens&quot;].zero_()</code>（L208–L209）</strong>
+将填充行 <code>bs..graph_bs-1</code> 的上下文长度清零后，<code>flash_attn_with_kvcache</code> 对填充行看到 <code>cache_seqlens == 0</code>，不会按历史残留的 <code>block_tables</code> 去索引物理块，彻底杜绝越界读或向无效块读取产生的 NaN 污染。</li>
+<li><strong>为何 <code>block_tables</code> 不必清零（L210）</strong>？
+<code>graph_vars[&quot;block_tables&quot;][:bs, :context.block_tables.size(1)] = context.block_tables</code> 只覆写了左上角有效子矩阵。对有效行 <code>0..bs-1</code>，每个序列最多访问前 $\lceil \text{context\_lens}[i] / \text{block\_size} \rceil \le \text{context.block\_tables.size(1)}$ 列，右侧残留旧值永不被访问；对填充行 <code>bs..graph_bs-1</code>，由于 <code>context_lens</code> 已被置 0，整行块表均不被读取。这省下了一次大二维矩阵清零的显存带宽。</li>
+</ol>
+<h3 id="3-为何-computelogits-刻意留在静态图之外l212">3. 为何 <code>compute_logits()</code> 刻意留在静态图之外？（L212）</h3>
+<pre><code class="hljs language-python">graph.replay()
+<span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.model.compute_logits(graph_vars[<span class="hljs-string">&quot;outputs&quot;</span>][:bs])
+</code></pre>
+<p><code>self.model(...)</code>（即 <code>Qwen3Model.forward</code>）输出的是 <code>[graph_bs, hidden_size]</code> 的隐状态，而 <code>ParallelLMHead</code>（<code>compute_logits</code>）在 <code>graph.replay()</code> 结束后才对裁剪后的 <code>outputs[:bs]</code> 执行。这样做有两重收益：</p>
+<ul>
+<li><strong>巨幅节省静态显存</strong>：以 Qwen3 词表 $V = 151{,}936$、$b_{\max} = 512$、BF16 计算，若把 Logits 留在图内作为静态输出缓冲，仅这一块张量就会永久锁死 $512 \times 151{,}936 \times 2\text{ B} \approx 155.6\text{ MB}$（FP32 则高达 $311\text{ MB}$）；放在图外后，仅按实际 <code>bs</code> 动态分配瞬时输出。</li>
+<li><strong>避免填充行的大词表 GEMM 浪费</strong>：<code>lm_head</code> 的计算与访存量随行数线性增长，放在图外只对真实 <code>bs</code> 行计算，而代价仅仅是增加 <strong>1 次</strong> Kernel 发射（约 $8\,\mu\text{s}$），性价比极高。</li>
+</ul>
+<hr>
+<h2 id="step-4-vllm-v1-生产级延伸piecewise-cuda-graphstorchcompile-与-cudagraphmanager"><span class="step-badge">Step 4</span> vLLM V1 生产级延伸：Piecewise CUDA Graphs、<code>torch.compile</code> 与 <code>CudaGraphManager</code></h2>
+<p>Nano-vLLM 的整图捕获（Full Decode CUDA Graph）在纯 Decode 批次下已经非常高效，但在生产级 <strong>vLLM V1</strong> 中，调度器采用了 <strong>Unified Chunked Prefill</strong>（同一个 Step 的批次里同时混排了 Prefill Chunk 与 Decode 请求），且需要兼容 FlashAttention v2/v3、FlashInfer、FlashMLA、Mamba 等十余种底层注意力后端。此时纯 Decode 全图架构会立刻撞上两堵墙：</p>
+<ol>
+<li><strong>混批无法走纯 Decode 图</strong>：一旦批次中混入哪怕一个 Prefill Chunk，整批退回 Eager 模式，并发的数十条 Decode 序列重新遭受数百次 CPU 发射拖累；</li>
+<li><strong>注意力后端能力参差不齐</strong>：并非所有注意力算子都支持在变长/混批甚至多 Token Speculative Decode 下直接被 CUDA Graph 捕获。</li>
+</ol>
+<p>为此，vLLM V1 在 <code>docs/design/torch_compile.md</code>、<code>docs/design/cuda_graphs.md</code> 与 <code>vllm/v1/worker/gpu/cudagraph_utils.py</code> 中构建了一套 <strong>编译与静态图解耦、支持分段与全图共存</strong> 的统一体系。</p>
+<h3 id="1-piecewise-compilation-piecewise-cuda-graphs-原理">1. Piecewise Compilation + Piecewise CUDA Graphs 原理</h3>
+<p>在 vLLM V1 默认开启的 <code>torch.compile</code> 链路中，PyTorch Dynamo 首先将整张模型前向追踪为一个完整的 FX 计算图，其中仅 <code>input_ids</code> 与 <code>positions</code> 带有符号动态形状（Batch Token 数 $T$，由 <code>DynamicShapesType</code> 控制：<code>BACKED</code> / <code>UNBACKED</code> / <code>BACKED_SIZE_OBLIVIOUS</code>），其余权重与缓冲均为静态形状。</p>
+<p>关键一步在于<strong>如何处理极其复杂的 Paged Attention</strong>：</p>
+<ul>
+<li>vLLM 将整个注意力计算封装为一个不透明的 PyTorch Custom Op：<code>torch.ops.vllm.unified_attention_with_output</code>，并且把<strong>输出张量作为参数传入该算子</strong>。Dynamo 不会深入追踪其内部逻辑，而是将其视为单个节点。</li>
+<li>接着，编译后端按 <code>splitting_ops</code>（即该 Attention 自定义算子）把整张 FX 计算图<strong>切分为交替排列的子图段（Submodules）</strong>：
+<ul>
+<li>子图 0：Embedding + 第 1 层 Attention 之前的 RMSNorm / QKV 投影 / RoPE；</li>
+<li>断点（Eager）：第 1 层 <code>unified_attention_with_output</code>；</li>
+<li>子图 $1 \dots L-1$：上一层 Attention 之后（O 投影 / AllReduce / Residual+RMSNorm / MLP）无缝衔接到下一层 Attention 之前（RMSNorm / QKV 投影 / RoPE）；</li>
+<li>断点（Eager）：第 $L$ 层 <code>unified_attention_with_output</code>；</li>
+<li>子图 $L$：末层 O 投影 + MLP + Final RMSNorm。</li>
+</ul>
+</li>
+</ul>
+<p>这种切法带来两个惊人的工程红利：</p>
+<ol>
+<li><strong>编译复用率极高</strong>：尽管模型有几十层，但所有中间层子图（子图 $1 \dots L-1$）结构完全同构，Inductor 实际只需编译 <strong>3 个唯一子图模板</strong>（首段、中段、尾段），并将编译产物哈希缓存至 <code>~/.cache/vllm/torch_compile_cache</code>，二次启动直接秒加载。</li>
+<li><strong>Piecewise CUDA Graph（分段静态图）</strong>：所有 Attention 之间的非注意力子图都是纯粹的 <strong>Token-wise 规整张量运算</strong>（只依赖总 Token 数 <code>num_tokens</code>，完全不关心批内哪些 Token 属于 Prefill、哪些属于 Decode！）。因此 vLLM 对每个非注意力子图段分别捕获 CUDA Graph 并由 Inductor 融合算子，仅把 Attention 节点留在 Eager 模式下读取动态 <code>attn_metadata</code> 执行——既保留了 Chunked Prefill 混批与任意注意力后端的 100% 灵活性，又将每层十余次小 Kernel 发射压缩为 <strong>1 次分段图回放 + 1 次 Attention 发射</strong>！（注：在 <code>torch&gt;=2.9</code> 下，vLLM 还在演进 <code>use_inductor_graph_partition=True</code>，把切图推迟到 Inductor 阶段，从而同时兼容需要全局视野的融合 Pass 如 <code>AttnQuantFusionPass</code>。）</li>
+</ol>
+<h3 id="2-五种-cudagraphmode-与嵌套-cudagraphwrapper-调度">2. 五种 <code>CUDAGraphMode</code> 与嵌套 <code>CUDAGraphWrapper</code> 调度</h3>
+<p>对于纯 Decode 或 Speculative Decode（所有请求具有相同的 Query 长度 $q = 1 + \text{num\_spec\_tokens}$，vLLM 称之为 <strong>Uniform Decode</strong>）批次，如果当前注意力后端支持，将 Attention 也包进同一张整图能进一步消除每层的 Eager 断点开销。vLLM V1 通过 <code>CUDAGraphMode</code> 枚举统一管控五种模式，并依据注意力后端声明的 <code>AttentionCGSupport</code> 能力等级（<code>ALWAYS</code> &gt; <code>UNIFORM_BATCH</code> &gt; <code>UNIFORM_SINGLE_TOKEN_DECODE</code> &gt; <code>NEVER</code>）自动降级：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left"><code>CUDAGraphMode</code></th>
+<th style="text-align:left">Uniform Decode 批次</th>
+<th style="text-align:left">Prefill / 混批（Non-Uniform）</th>
+<th style="text-align:left">典型适用场景与依赖</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>NONE</code></td>
+<td style="text-align:left">Eager</td>
+<td style="text-align:left">Eager</td>
+<td style="text-align:left">调试排错、禁用静态图</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>PIECEWISE</code></td>
+<td style="text-align:left">分段静态图</td>
+<td style="text-align:left">分段静态图</td>
+<td style="text-align:left">通用兜底；要求开启分段编译，兼容所有注意力后端（含 <code>NEVER</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>FULL</code></td>
+<td style="text-align:left">复用非均匀全图</td>
+<td style="text-align:left">完整静态图（含 Attention）</td>
+<td style="text-align:left">仅限支持 <code>ALWAYS</code> 的后端（如 FlashAttention v3），适合小模型/短提示词</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>FULL_DECODE_ONLY</code></td>
+<td style="text-align:left">完整静态图（含 Attention）</td>
+<td style="text-align:left">Eager（无图）</td>
+<td style="text-align:left">P/D 分离部署中的纯 Decode 实例，省去 Piecewise 图显存</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>FULL_AND_PIECEWISE</code>（V1 默认）</td>
+<td style="text-align:left">完整静态图（含 Attention）</td>
+<td style="text-align:left">分段静态图</td>
+<td style="text-align:left">综合性能最强；Uniform Decode 零断点、混批享受分段加速，显存与捕获耗时最高</td>
+</tr>
+</tbody>
+</table></div>
+<p>为了避免在 <code>FULL_AND_PIECEWISE</code> 双模式下编译两份模型，vLLM 设计了精妙的<strong>嵌套 <code>CUDAGraphWrapper</code> 架构</strong>：</p>
+<ul>
+<li>模型最外层包裹一个绑定 <code>runtime_mode=FULL</code> 的 <code>CUDAGraphWrapper</code>；</li>
+<li>编译图内部每个非注意力子图各自包裹一个绑定 <code>runtime_mode=PIECEWISE</code> 的 <code>CUDAGraphWrapper</code>；</li>
+<li>每次推理前，中央控制器 <code>CudaGraphManager.dispatch()</code> 根据当前批次的 <code>BatchExecutionDescriptor</code> 选定本次的 <code>cudagraph_runtime_mode</code> 并写入全局 <code>ForwardContext</code>：
+<ul>
+<li>命中 <code>FULL</code> 时，外层 Wrapper 捕获/回放整图，内层 <code>PIECEWISE</code> Wrapper 检测到模式不匹配直接透传；</li>
+<li>命中 <code>PIECEWISE</code> 时，外层 <code>FULL</code> Wrapper 透传，内层各个 <code>PIECEWISE</code> Wrapper 按 <code>num_tokens</code> 分段回放，Attention 节点走 Eager；</li>
+<li>命中 <code>NONE</code> 时，内外层全部透传，自然退回 Eager（包括 Warmup 阶段）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="3-cudagraphmanager-源码级特性vllmv1workergpucudagraphutilspy">3. <code>CudaGraphManager</code> 源码级特性（<code>vllm/v1/worker/gpu/cudagraph_utils.py</code>）</h3>
+<p>细读 <code>vllm/v1/worker/gpu/cudagraph_utils.py</code> 可以看到生产引擎在 Nano-vLLM 基础上补齐的四项关键机制：</p>
+<ol>
+<li><strong>多维分派描述符 <code>BatchExecutionDescriptor</code>（L74–L89）</strong>：不再仅靠单一整数 <code>bs</code> 查表，而是同时编码 <code>(cg_mode, num_tokens, num_reqs, uniform_token_count, max_query_len, num_active_loras, num_ubatches)</code>，天然覆盖 Speculative Decode、Adaptive Verification（变长验证）、多 LoRA 与微批重叠（DBO）。</li>
+<li><strong>双套独立分桶网格（L285–L378）</strong>：将混批分桶 <code>prefill_cudagraph_capture_token_sizes</code>（按 Token 数）与均匀解码分桶 <code>decode_cudagraph_capture_request_sizes</code>（按请求数 $n$，图宽 $n \times q$）彻底解耦——例如 P/D 分离中的 Prefill 实例可以直接把 <code>decode_cudagraph_capture_request_sizes</code> 设为空列表 <code>[]</code> 来跳过全部 Decode 图捕获。</li>
+<li><strong>跨模式池复用与捕获序（L384–L386, L476–L479）</strong>：<code>CudaGraphManager.capture()</code> <strong>先捕获 <code>PIECEWISE</code>、再捕获 <code>FULL</code></strong>，且每个模式内部同样执行 <code>descs.sort(key=lambda d: d.num_tokens, reverse=True)</code> 逆序捕获，全部共享全局 <code>current_platform.get_global_graph_pool()</code>——所有宽度不超过最大 Piecewise 图的 FULL Decode 图都能直接复用前者已经在池里分配好的中间缓冲！</li>
+<li><strong>KV Cache 分配前的显存外推探测 <code>profile_cudagraph_memory()</code>（L1018–L1136）</strong>：Nano-vLLM 先把剩余显存全部分配给 KV Cache 再捕获 CUDA Graph，在显存利用率接近 1.0 时可能因图捕获本身需要显存而 OOM。vLLM V1 则在正式分配 KV Cache <strong>之前</strong>，先用临时 <code>throwaway_pool</code> 和极小 KV Cache 仅采样 <code>_FULL_GRAPH_PROFILING_SAMPLES = 2</code> 个最大 FULL 图，通过 <code>_extrapolate_full_graph_memory()</code> 用第一张图的基准池大小 + 第二张图的单图增量线性外推全部 FULL 图开销，再把精确预留空间扣减后分配给真正的 KV Cache！</li>
+</ol>
+<div class="compare-grid">
+<div class="compare-card"><h4>Nano-vLLM（教学极简实现）</h4>
+    <ul>
+      <li><strong>捕获模式</strong>：仅支持纯 Decode 整图（等价于 `FULL_DECODE_ONLY`）</li>
+      <li><strong>分桶策略</strong>：单一 `graph_bs`（`[1,2,4,8] + range(16, 513, 16)`）</li>
+      <li><strong>输入同步</strong>：`prepare_decode` 每步新建动态 GPU 张量，再于 `run_model` 拷贝进 `graph_vars`</li>
+      <li><strong>编译融合</strong>：仅对单算子（`RMSNorm`、`RoPE`、`SiluAndMul`）加 `@torch.compile`</li>
+      <li><strong>显存预算</strong>：先 `allocate_kv_cache()` 后 `capture_cudagraph()`，依赖 `gpu_memory_utilization` 留白</li>
+    </ul></div>
+<div class="compare-card"><h4>vLLM V1（生产级引擎）</h4>
+    <ul>
+      <li><strong>捕获模式</strong>：五态 `CUDAGraphMode`，默认 `FULL_AND_PIECEWISE` 嵌套双模式</li>
+      <li><strong>分桶策略</strong>：`prefill`（按 Token）与 `decode`（按 Request）双网格 + LoRA/SpecDecode 多维匹配</li>
+      <li><strong>输入同步</strong>：持久化 `InputBuffers` 原地更新，消除每步动态 Tensor 分配与二次 D2D 拷贝</li>
+      <li><strong>编译融合</strong>：全图 Dynamo 追踪 + 按 `unified_attention_with_output` 分段 Inductor 融合与磁盘缓存</li>
+      <li><strong>显存预算</strong>：`profile_cudagraph_memory()` 前置采样外推，精准预留图池显存再分配 KV Cache</li>
+    </ul></div>
+</div>
+<hr>
+<h2 id="工程自测与思考题">工程自测与思考题</h2>
+<details class="problem-details"><summary>思考题 1：如果删掉 <code>run_model()</code> 第 206 行的 <code>graph_vars[&quot;slot_mapping&quot;].fill_(-1)</code>，会发生什么？</summary><div class="details-body"><p><strong>现象预测</strong>：程序<strong>不会崩溃也不会抛出 CUDA 越界异常</strong>，但在线服务会出现极其隐蔽的<strong>跨请求上下文污染（Silent KV Corruption）</strong>——某些正常运行的序列会突然输出乱码或答非所问。</p>
+<p><strong>根因追踪</strong>：</p>
+<ol>
+<li>假设第 $t$ 步 Decode 批次大小 $bs = 12$，命中分桶 <code>graph_bs = 16</code>。此时 <code>graph_vars[&quot;slot_mapping&quot;][0:12]</code> 写入了 12 条活跃序列的新物理槽位（例如索引 8、9、10、11 分别指向物理槽位 $s_8, s_9, s_{10}, s_{11}$）。</li>
+<li>第 $t+1$ 步，其中 4 条序列生成完毕或被抢占，当前批次缩小到 $bs = 8$（或 $bs = 9$，依然命中 <code>graph_bs = 16</code>）。</li>
+<li>如果删掉 <code>.fill_(-1)</code>，只执行 <code>graph_vars[&quot;slot_mapping&quot;][:9] = context.slot_mapping</code>，那么下标 <code>9, 10, 11</code> 中依然<strong>残留着上一轮的合法物理槽位号</strong> $s_9, s_{10}, s_{11}$！而这些物理块可能正被其他仍在运行（或刚复用了该前缀缓存块）的序列持有。</li>
+<li><code>graph.replay()</code> 启动 16 个 <code>store_kvcache_kernel</code> 线程块，下标 <code>9, 10, 11</code> 读取的 <code>slot != -1</code>，于是把垃圾填充行的 Key/Value <strong>静默覆写</strong>到了正在服役的合法 KV Cache 槽位里！整个过程没有任何合法性报错，极难排查。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 2：把 <code>capture_cudagraph()</code> 第 238 行改为正序 <code>for bs in self.graph_bs:</code> 会怎样？</summary><div class="details-body"><p><strong>结论</strong>：程序逻辑仍可运行，但<strong>极易导致共享内存池显存占用显著上升、甚至在剩余显存紧张时触发 OOM</strong>。</p>
+<p><strong>底层机理</strong>：</p>
+<ul>
+<li>PyTorch CUDA Caching Allocator 为 CUDA Graph 维护的私有池（<code>MempoolId</code>）按需向 CUDA 驱动申请大块连续虚拟显存（Segment，常见粒度 2 MB / 20 MB+），并在同一图生命周期内把中间激活切分出去。</li>
+<li>若按<strong>正序</strong> <code>bs = 1 → 2 → 4 → 8 → 16 → ... → 512</code> 捕获：捕获 <code>bs = 1</code> 时分配的极小 Segment 无法容纳 <code>bs = 16</code> 的大张量，<code>bs = 16</code> 申请的新 Segment 又无法容纳 <code>bs = 128</code> 或 <code>bs = 512</code> 的连续激活张量，导致缓存分配器沿着阶梯不断向驱动新开 Segment，旧的小粒度 Segment 产生大量无法合并的碎片。</li>
+<li>而<strong>逆序</strong> <code>bs = 512 → 496 → ... → 1</code> 捕获时，第 1 次捕获就按全局峰值需求建立好了足够大的连续 Segment，且图捕获结束后所有临时激活块立刻归还为该私有池的“空闲块”；后续 35 次更小批量的捕获直接从这些已存在的空闲大块中切分复用，几乎不再向驱动申请任何新显存，真正做到 $O(\sum M(b)) \to O(M(b_{\max}))$。</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>思考题 3：为什么 <code>model.compute_logits()</code> 要放在 <code>graph.replay()</code> 外部？请定量估算收益与代价。</summary><div class="details-body"><p>以 Qwen3（词表大小 $V = 151{,}936$、隐层维度 $H = 4096$、BF16 精度 2 字节）和 <code>max_bs = 512</code> 为例：</p>
+<ol>
+<li><strong>静态显存节省</strong>：
+<ul>
+<li>
+<p>若 <code>lm_head</code> 放进 CUDA Graph，静态输出缓冲 <code>logits</code> 至少需要永久占用：</p>
+<p>\[512 \times 151{,}936 \times 2\text{ B} \approx 155.6\text{ MB}\]</p>
+<p>（若为采样数值稳定转为 FP32 则翻倍至 $311.2\text{ MB}$），这会直接挤占原本可用于 KV Cache 的显存池。</p>
+</li>
+<li>
+<p>放在图外时，静态 <code>outputs</code> 缓冲仅占用 $512 \times 4096 \times 2\text{ B} = 4.0\text{ MB}$，仅为前者的 <strong>2.5%</strong>。</p>
+</li>
+</ul>
+</li>
+<li><strong>避免填充行计算浪费</strong>：
+<ul>
+<li>当真实批量 $bs = 17$（命中分桶 $b_{\text{graph}} = 32$）时，放在图外只需计算 <code>[17, 4096] @ [4096, 151936]</code>，而非对 15 个无用填充行也做巨型词表投影并写出 $15 \times 151{,}936 \times 2\text{ B} \approx 4.5\text{ MB}$ 的无效输出。</li>
+</ul>
+</li>
+<li><strong>新增延迟代价</strong>：
+<ul>
+<li>移出图外只增加了 <strong>1 次</strong> GEMM Kernel 发射（TP &gt; 1 时再加 1 次 AllGather），CPU 发射开销仅 $\sim 8\text{–}15\,\mu\text{s}$，相对整步毫秒级延迟几乎可以忽略不计。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 4：vLLM V1 的 Piecewise CUDA Graph 为何要把输出张量作为入参传给 <code>unified_attention_with_output</code>？</summary><div class="details-body"><p>核心原因在于 <strong>维持相邻分段图之间的显存地址契约与零拷贝衔接</strong>：</p>
+<ol>
+<li><strong>把内存分配留在静态图内部</strong>：Piecewise 模式的初衷是<strong>仅仅把 Attention Kernel 本身排除在静态图之外</strong>，而尽可能保留其前后的算子与中间张量缓冲分配在编译/图池管理之下。</li>
+<li>如果 Attention 算子在 Eager 执行时内部自己调用 <code>torch.empty(...)</code> 动态分配并返回 <code>output</code> 张量，那么每次运行返回的 <code>output.data_ptr()</code> 地址都可能变化——这会直接破坏<strong>下一段 Piecewise CUDA Graph</strong> 对输入张量地址必须静态不变的硬性契约，迫使引擎在每层 Attention 后额外插入一次 D2D 拷贝！</li>
+<li>通过将预先由编译图管理（且地址固定在图内存池内）的 <code>output</code> 张量作为参数传入 <code>unified_attention_with_output(q, k, v, output=...)</code>，Eager 执行的 Attention Kernel 直接把结果<strong>就地写回下一段静态图绑定的固定地址</strong>，实现“分段图 $i$ → Eager Attention（就地写固定缓冲）→ 分段图 $i+1$”的无缝零拷贝流转。</li>
+</ol>
+</div></details>
+<div class="takeaway"><p><strong>本章核心要点回顾</strong></p>
+<ol>
+<li><strong>Decode 性能瓶颈的本质</strong>：中小批量下每步 340+ 个微算子的 CPU 发射延迟远超 GPU 实际访存时间，CUDA Graph 通过一次性提交静态 DAG 将发射开销从毫秒级降至 $\sim 30\,\mu\text{s}$。</li>
+<li><strong>Nano-vLLM 捕获三要素</strong>：前缀切片共享静态首地址（<code>graph_vars</code>）、捕获前 Eager Warmup 消除懒初始化与 JIT 同步、<strong>逆序捕获 + 共享 <code>graph.pool()</code></strong> 将多桶激活显存压缩一个数量级以上。</li>
+<li><strong>安全回放的双保险</strong>：回放前必须先 <code>slot_mapping.fill_(-1)</code> 再写 <code>[:bs]</code>（保护物理 KV 写入不串槽），先 <code>context_lens.zero_()</code> 再写 <code>[:bs]</code>（保护 FlashAttention 不读无效块表），且将大词表 <code>compute_logits</code> 置于图外节省显存与带宽。</li>
+<li><strong>跃迁至 vLLM V1</strong>：通过 <code>torch.compile</code> 按 <code>unified_attention_with_output</code> 切图实现 <strong>Piecewise CUDA Graphs</strong>，再借助嵌套 <code>CUDAGraphWrapper</code> 与 <code>CudaGraphManager</code> 统一调度 <code>FULL_AND_PIECEWISE</code> 双模式，并引入 <code>profile_cudagraph_memory()</code> 在 KV Cache 分配前精准外推图显存预算。</li>
+</ol>
+</div>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <a class="pager-card pager-prev" href="../attention-triton-kv/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 5：Attention 与 Triton KV</span></a>
+    <a class="pager-card pager-next" href="../tp-layers-loader/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 7：TP 算子层与 Qwen3 模型</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-第一性原理为什么-decode-阶段是-cpu-launch-bound">Step 1 第一性原理：为什么 Decode 阶段是 CPU Launch-Bound？</a></li><li class="toc-h2"><a href="#step-2-静态分桶逆序捕获与共享内存池capturecudagraph-逐行精读">Step 2 静态分桶、逆序捕获与共享内存池：capture_cudagraph() 逐行精读</a></li><li class="toc-h3"><a href="#1-静态缓冲区与首地址不变性l226l233">1. 静态缓冲区与首地址不变性（L226–L233）</a></li><li class="toc-h3"><a href="#2-混合步长分桶策略l234">2. 混合步长分桶策略（L234）</a></li><li class="toc-h3"><a href="#3-核心技巧逆序捕获reversedselfgraphbs与共享-graphpooll238l246">3. 核心技巧：逆序捕获（reversed(self.graph_bs)）与共享 graph_pool（L238–L246）</a></li><li class="toc-h3"><a href="#4-warmup-pass-与-dummy-context-的边界考量l240l248">4. Warmup Pass 与 Dummy Context 的边界考量（L240–L248）</a></li><li class="toc-h3"><a href="#5-多卡环境下的安全析构exitl50l59">5. 多卡环境下的安全析构：exit()（L50–L59）</a></li><li class="toc-h2"><a href="#step-3-分桶对齐零分配回放与槽位防护preparedecode-与-runmodel">Step 3 分桶对齐、零分配回放与槽位防护：prepare_decode() 与 run_model()</a></li><li class="toc-h3"><a href="#1-eager-回退分支l197l198">1. Eager 回退分支（L197–L198）</a></li><li class="toc-h3"><a href="#2-就地覆写与双保险防护l204l210">2. 就地覆写与双保险防护（L204–L210）</a></li><li class="toc-h3"><a href="#3-为何-computelogits-刻意留在静态图之外l212">3. 为何 compute_logits() 刻意留在静态图之外？（L212）</a></li><li class="toc-h2"><a href="#step-4-vllm-v1-生产级延伸piecewise-cuda-graphstorchcompile-与-cudagraphmanager">Step 4 vLLM V1 生产级延伸：Piecewise CUDA Graphs、torch.compile 与 CudaGraphManager</a></li><li class="toc-h3"><a href="#1-piecewise-compilation-piecewise-cuda-graphs-原理">1. Piecewise Compilation + Piecewise CUDA Graphs 原理</a></li><li class="toc-h3"><a href="#2-五种-cudagraphmode-与嵌套-cudagraphwrapper-调度">2. 五种 CUDAGraphMode 与嵌套 CUDAGraphWrapper 调度</a></li><li class="toc-h3"><a href="#3-cudagraphmanager-源码级特性vllmv1workergpucudagraphutilspy">3. CudaGraphManager 源码级特性（vllm/v1/worker/gpu/cudagraph_utils.py）</a></li><li class="toc-h2"><a href="#工程自测与思考题">工程自测与思考题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

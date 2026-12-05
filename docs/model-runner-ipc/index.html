@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>多卡执行器、共享内存 IPC 与 KV Cache 显存探测 | Nano-vLLM 交互精学指南</title>
+  <meta name="description" content="model_runner.py 进程协同、prepare_prefill/decode 与 vLLM V1 持久化 InputBatch" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('nanovllm-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">Nano-vLLM → vLLM V1</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
+<a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
+<div class="sidebar-group-title">显存与调度核心</div>
+<a class="nav-link" href="../block-manager-prefix-cache/"><span class="nav-part">P2</span><span>BlockManager 与前缀缓存</span></a>
+<a class="nav-link" href="../scheduler-batching/"><span class="nav-part">P3</span><span>Continuous Batching 调度</span></a>
+<div class="sidebar-group-title">执行器与算子内核</div>
+<a class="nav-link active" href="../model-runner-ipc/"><span class="nav-part">P4</span><span>ModelRunner 与共享内存 IPC</span></a>
+<a class="nav-link" href="../attention-triton-kv/"><span class="nav-part">P5</span><span>Attention 与 Triton KV</span></a>
+<a class="nav-link" href="../cuda-graph-capture/"><span class="nav-part">P6</span><span>CUDA Graph 捕获与回放</span></a>
+<div class="sidebar-group-title">模型层与生产演进</div>
+<a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
+<a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
+<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 4</span>
+            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
+          </div>
+          <h1>多卡执行器、共享内存 IPC 与 KV Cache 显存探测</h1>
+          <p class="chapter-subtitle">model_runner.py 进程协同、prepare_prefill/decode 与 vLLM V1 持久化 InputBatch</p>
+        </header>
+        <div class="chapter-body"><p>前面三章我们走完了控制面（Control Plane）的全部逻辑：<code>LLMEngine</code> 负责请求生命周期，<code>BlockManager</code> 负责逻辑块到物理块的映射与前缀缓存，<code>Scheduler</code> 决定每一步调度哪些 <code>Sequence</code>。但到目前为止，这些逻辑全部运行在 CPU 上，还没有一行代码触碰 GPU 显存、多卡通信或张量打包。</p>
+<p>本章进入执行面（Execution Plane）的核心枢纽——<code>nanovllm/engine/model_runner.py</code>（全文仅 257 行）。它承担四项关键职责：</p>
+<div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">1. 分布式初始化与 SHM IPC</div>
+    <p>拉起 NCCL 通信组，Rank 0 创建 1 MiB <code>SharedMemory</code> + <code>Event</code> 控制通道，将方法名与参数广播给全部 Worker 进程。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">2. 显存探测与 KV 池分配</div>
+    <p>通过 <code>warmup_model()</code> 压测真实激活峰值，按物理显存余额精确反推 <code>num_kvcache_blocks</code> 并一次分配 6D 连续 KV 张量。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">3. Ragged 批打包与异步 H2D</div>
+    <p><code>prepare_prefill</code> / <code>prepare_decode</code> 展平变长序列、跳过已缓存槽位，用锁页内存与 <code>non_blocking=True</code> 异步送入 GPU。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">4. vLLM V1 持久化演进</div>
+    <p>对比生产级 <code>GPUModelRunner</code> 的持久化 <code>RequestState</code> / <code>BlockTables</code> 增量协议与 <code>ShmTensorArena</code> 零拷贝传输。</p>
+  </div>
+</div>
+<blockquote>
+<p><strong>章节分工说明</strong>：<code>model_runner.py</code> 末尾的 <code>capture_cudagraph()</code> 与 <code>run_model()</code> 中的 CUDA Graph 回放细节，将在 <a href="../cuda-graph-capture/">Part 6：CUDA Graph 捕获与回放</a> 做独立深度剖析；本章聚焦初始化、多进程 IPC、KV 显存探测与批张量打包全链路。</p>
+</blockquote>
+<hr>
+<h2 id="step-1-进程拓扑初始化顺序与默认上下文陷阱"><span class="step-badge">Step 1</span> 进程拓扑、初始化顺序与默认上下文陷阱</h2>
+<p>在单机多卡张量并行（Tensor Parallelism, TP）场景下，一个推理引擎需要同时驱动 $P = \text{tensor\_parallel\_size}$ 张 GPU。Python 受 GIL 限制且每个进程绑定一个独立 CUDA 上下文最稳妥，因此 <code>LLMEngine.__init__</code>（<code>nanovllm/engine/llm_engine.py:24-31</code>）使用 <code>mp.get_context(&quot;spawn&quot;)</code> 为 Rank $1 \dots P-1$ 启动子进程，并将当前主进程作为 Rank 0：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/llm_engine.py:24-31</span>
+ctx = mp.get_context(<span class="hljs-string">&quot;spawn&quot;</span>)
+<span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">1</span>, config.tensor_parallel_size):
+    event = ctx.Event()
+    process = ctx.Process(target=ModelRunner, args=(config, i, event))
+    process.start()
+    <span class="hljs-variable language_">self</span>.ps.append(process)
+    <span class="hljs-variable language_">self</span>.events.append(event)
+<span class="hljs-variable language_">self</span>.model_runner = ModelRunner(config, <span class="hljs-number">0</span>, <span class="hljs-variable language_">self</span>.events)
+</code></pre>
+<p>注意参数 <code>event</code> 的多态类型：<code>event: Event | list[Event]</code>。Rank 0 持有<strong>全部</strong> Worker 的事件列表 <code>list[Event]</code>（用于一次唤醒所有从卡），而每个 Worker（Rank $r > 0$）只持有属于自己的单个 <code>Event</code>。接下来精读 <code>ModelRunner.__init__</code>（<code>nanovllm/engine/model_runner.py:17-49</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py:17-49</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">ModelRunner</span>:
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, config: Config, rank: <span class="hljs-built_in">int</span>, event: Event | <span class="hljs-built_in">list</span>[Event]</span>):
+        <span class="hljs-variable language_">self</span>.config = config
+        hf_config = config.hf_config
+        <span class="hljs-variable language_">self</span>.block_size = config.kvcache_block_size
+        <span class="hljs-variable language_">self</span>.enforce_eager = config.enforce_eager
+        <span class="hljs-variable language_">self</span>.world_size = config.tensor_parallel_size
+        <span class="hljs-variable language_">self</span>.rank = rank
+        <span class="hljs-variable language_">self</span>.event = event
+
+        dist.init_process_group(<span class="hljs-string">&quot;nccl&quot;</span>, <span class="hljs-string">&quot;tcp://localhost:2333&quot;</span>, world_size=<span class="hljs-variable language_">self</span>.world_size, rank=rank)
+        torch.cuda.set_device(rank)
+        default_dtype = torch.get_default_dtype()
+        torch.set_default_dtype(hf_config.dtype)
+        torch.set_default_device(<span class="hljs-string">&quot;cuda&quot;</span>)
+        <span class="hljs-variable language_">self</span>.model = Qwen3ForCausalLM(hf_config)
+        load_model(<span class="hljs-variable language_">self</span>.model, config.model)
+        <span class="hljs-variable language_">self</span>.sampler = Sampler()
+        <span class="hljs-variable language_">self</span>.warmup_model()
+        <span class="hljs-variable language_">self</span>.allocate_kv_cache()
+        <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.enforce_eager:
+            <span class="hljs-variable language_">self</span>.capture_cudagraph()
+        torch.set_default_device(<span class="hljs-string">&quot;cpu&quot;</span>)
+        torch.set_default_dtype(default_dtype)
+
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.world_size &gt; <span class="hljs-number">1</span>:
+            <span class="hljs-keyword">if</span> rank == <span class="hljs-number">0</span>:
+                <span class="hljs-variable language_">self</span>.shm = SharedMemory(name=<span class="hljs-string">&quot;nanovllm&quot;</span>, create=<span class="hljs-literal">True</span>, size=<span class="hljs-number">2</span>**<span class="hljs-number">20</span>)
+                dist.barrier()
+            <span class="hljs-keyword">else</span>:
+                dist.barrier()
+                <span class="hljs-variable language_">self</span>.shm = SharedMemory(name=<span class="hljs-string">&quot;nanovllm&quot;</span>)
+                <span class="hljs-variable language_">self</span>.loop()
+</code></pre>
+<p>这段 33 行的构造函数暗藏 5 条严格的工程因果链，任意打乱顺序都会触发崩溃或隐蔽 Bug：</p>
+<ol>
+<li><strong><code>dist.init_process_group(&quot;nccl&quot;, &quot;tcp://localhost:2333&quot;, ...)</code> 即便 <code>world_size == 1</code> 也执行</strong>：后续 TP 算子层（<code>ColumnParallelLinear</code> / <code>RowParallelLinear</code>）统一通过 <code>dist.get_world_size()</code> 与 <code>dist.get_rank()</code> 查询并行拓扑，单卡也初始化 1-rank 进程组可避免在每一层写 <code>if dist.is_initialized()</code> 分支。</li>
+<li><strong><code>torch.cuda.set_device(rank)</code> 必须在任何 CUDA 分配之前</strong>：保证当前进程的默认设备与后续 NCCL Communicator 精确绑定到物理卡 <code>cuda:{rank}</code>。</li>
+<li><strong>临时切换全局默认设备 <code>&quot;cuda&quot;</code> 与 <code>hf_config.dtype</code>（第 28–30 行）</strong>：
+<ul>
+<li><code>Qwen3ForCausalLM(hf_config)</code> 在构造时直接以 <code>bfloat16</code>/<code>float16</code> 在 GPU 上分配参数，避免先在 CPU 创建双倍体积的 <code>float32</code> 权重再搬运，大幅降低启动峰值内存与耗时。</li>
+<li>紧随其后的 <code>allocate_kv_cache()</code> 中的 <code>torch.empty(...)</code> 与 <code>capture_cudagraph()</code> 中的 <code>torch.zeros(...)</code> 都隐式继承了 <code>device=&quot;cuda&quot;</code> 与 <code>dtype=hf_config.dtype</code>。</li>
+</ul>
+</li>
+<li><strong>第 38–39 行必须恢复 <code>default_device=&quot;cpu&quot;</code> 与 <code>default_dtype</code></strong>：如果删掉这两行，后续 <code>prepare_prefill()</code> 中 <code>torch.tensor(input_ids, dtype=torch.int64, pin_memory=True)</code> 会立即抛出 <code>RuntimeError: cannot pin 'torch.cuda.LongTensor' only dense CPU tensors can be pinned</code>——因为只有主机内存张量才能被页锁定（page-locked）。</li>
+<li><strong>三阶段初始化顺序不可颠倒</strong>：<code>warmup_model()</code> $\rightarrow$ <code>allocate_kv_cache()</code> $\rightarrow$ <code>capture_cudagraph()</code>。必须先压测激活峰值再算 KV 块数，必须先分配好 <code>self.kv_cache</code> 并绑定到各层 <code>Attention</code> 后才能录制 CUDA Graph（否则图内捕获的 KV 指针仍是空张量）。</li>
+</ol>
+<hr>
+<h2 id="step-2-多进程-sharedmemory-ipc-与双边同步协议"><span class="step-badge">Step 2</span> 多进程 SharedMemory IPC 与双边同步协议</h2>
+<p>TP 推理中，<strong>数据面</strong>（层间 <code>AllReduce</code>、<code>Gather</code>）走 NVLink / PCIe 上的 NCCL 集合通信，而<strong>控制面</strong>（每步通知所有 Worker 执行 <code>run(seqs, is_prefill)</code> 或 <code>exit()</code>）必须由 Rank 0 分发给 Rank $1 \dots P-1$。</p>
+<p>为什么不用 <code>dist.broadcast_object_list</code> 走 NCCL 或 Gloo？因为 <code>dist.broadcast_object_list</code> 在 NCCL 后端下需要把序列化后的字节先拷到 GPU 再广播再拷回 CPU，平白引入同步与显存抖动；而 <code>multiprocessing.Queue</code> 底层经由 OS Pipe 拷贝且带全局锁。Nano-vLLM 选择了 Linux <code>/dev/shm</code> 上一块固定 <strong>1 MiB（<code>2**20</code> 字节）</strong> 的 POSIX 共享内存段，配合每 Worker 一个内核级 <code>Event</code> 信号量（<code>model_runner.py:41-89</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py:50-89</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">exit</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.world_size &gt; <span class="hljs-number">1</span>:
+            <span class="hljs-variable language_">self</span>.shm.close()
+            dist.barrier()
+            <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.rank == <span class="hljs-number">0</span>:
+                <span class="hljs-variable language_">self</span>.shm.unlink()
+        <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.enforce_eager:
+            <span class="hljs-keyword">del</span> <span class="hljs-variable language_">self</span>.graphs, <span class="hljs-variable language_">self</span>.graph_pool
+        torch.cuda.synchronize()
+        dist.destroy_process_group()
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">loop</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">while</span> <span class="hljs-literal">True</span>:
+            method_name, args = <span class="hljs-variable language_">self</span>.read_shm()
+            <span class="hljs-variable language_">self</span>.call(method_name, *args)
+            <span class="hljs-keyword">if</span> method_name == <span class="hljs-string">&quot;exit&quot;</span>:
+                <span class="hljs-keyword">break</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">read_shm</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">assert</span> <span class="hljs-variable language_">self</span>.world_size &gt; <span class="hljs-number">1</span> <span class="hljs-keyword">and</span> <span class="hljs-variable language_">self</span>.rank &gt; <span class="hljs-number">0</span>
+        <span class="hljs-variable language_">self</span>.event.wait()
+        n = <span class="hljs-built_in">int</span>.from_bytes(<span class="hljs-variable language_">self</span>.shm.buf[<span class="hljs-number">0</span>:<span class="hljs-number">4</span>], <span class="hljs-string">&quot;little&quot;</span>)
+        method_name, *args = pickle.loads(<span class="hljs-variable language_">self</span>.shm.buf[<span class="hljs-number">4</span>:n+<span class="hljs-number">4</span>])
+        <span class="hljs-variable language_">self</span>.event.clear()
+        <span class="hljs-keyword">return</span> method_name, args
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">write_shm</span>(<span class="hljs-params">self, method_name, *args</span>):
+        <span class="hljs-keyword">assert</span> <span class="hljs-variable language_">self</span>.world_size &gt; <span class="hljs-number">1</span> <span class="hljs-keyword">and</span> <span class="hljs-variable language_">self</span>.rank == <span class="hljs-number">0</span>
+        data = pickle.dumps([method_name, *args])
+        n = <span class="hljs-built_in">len</span>(data)
+        <span class="hljs-variable language_">self</span>.shm.buf[<span class="hljs-number">0</span>:<span class="hljs-number">4</span>] = n.to_bytes(<span class="hljs-number">4</span>, <span class="hljs-string">&quot;little&quot;</span>)
+        <span class="hljs-variable language_">self</span>.shm.buf[<span class="hljs-number">4</span>:n+<span class="hljs-number">4</span>] = data
+        <span class="hljs-keyword">for</span> event <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.event:
+            event.<span class="hljs-built_in">set</span>()
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">self, method_name, *args</span>):
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.world_size &gt; <span class="hljs-number">1</span> <span class="hljs-keyword">and</span> <span class="hljs-variable language_">self</span>.rank == <span class="hljs-number">0</span>:
+            <span class="hljs-variable language_">self</span>.write_shm(method_name, *args)
+        method = <span class="hljs-built_in">getattr</span>(<span class="hljs-variable language_">self</span>, method_name, <span class="hljs-literal">None</span>)
+        <span class="hljs-keyword">return</span> method(*args)
+</code></pre>
+<h3 id="帧格式与三道防竞态屏障">帧格式与三道防竞态屏障</h3>
+<p>共享内存缓冲区 <code>self.shm.buf</code> 采用最简定长头帧布局（Length-Prefixed Framing）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">字节偏移</th>
+<th style="text-align:left">长度</th>
+<th style="text-align:left">内容</th>
+<th style="text-align:left">编码格式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>[0 : 4]</code></td>
+<td style="text-align:left">4 B</td>
+<td style="text-align:left">载荷字节数 $n$</td>
+<td style="text-align:left">32 位小端无符号整数 (<code>little</code>)</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>[4 : 4+n]</code></td>
+<td style="text-align:left">$n$ B</td>
+<td style="text-align:left"><code>[method_name, *args]</code> 序列化流</td>
+<td style="text-align:left">Python <code>pickle.dumps</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>[4+n : 1048576]</code></td>
+<td style="text-align:left">剩余空间</td>
+<td style="text-align:left">未使用（保留至 1 MiB 上界）</td>
+<td style="text-align:left">—</td>
+</tr>
+</tbody>
+</table></div>
+<div class="intuition-box"><p class="box-label">源码精微处：每一道同步原语防的是什么 Bug？</p>
+<ol>
+<li><strong>启动时的 <code>dist.barrier()</code>（第 44 / 46 行）</strong>：Rank 0 先 <code>SharedMemory(name=&quot;nanovllm&quot;, create=True, size=2**20)</code> 再进入屏障，Worker 先进入屏障再 <code>SharedMemory(name=&quot;nanovllm&quot;)</code> 挂载。如果去掉该屏障，启动更快的 Worker 会抢在 Rank 0 创建 <code>/dev/shm/nanovllm</code> 之前执行 <code>shm_open</code>，直接抛出 <code>FileNotFoundError</code>。</li>
+<li><strong>退出时的 <code>dist.barrier()</code>（第 52–55 行）</strong>：所有进程必须先 <code>self.shm.close()</code> 再跨越屏障，最后才由 Rank 0 执行 <code>self.shm.unlink()</code> 删除 <code>/dev/shm/nanovllm</code> 名称链接，同时在 <code>dist.destroy_process_group()</code> 前显式 <code>del self.graphs, self.graph_pool</code> 与 <code>torch.cuda.synchronize()</code>，避免 CUDA Graph 析构时引用已被销毁的 NCCL 通信器而导致进程退出段错误或死锁。</li>
+<li><strong><code>self.event.clear()</code>（第 73 行）</strong>：<code>multiprocessing.Event</code> 是<strong>水平触发（level-triggered）</strong>的布尔标志。如果 Worker 读完消息后不调用 <code>clear()</code>，下一次循环进入 <code>self.event.wait()</code> 会立刻穿透，在 Rank 0 尚未写入新指令时<strong>重复反序列化并执行上一轮的旧指令</strong>，导致多卡之间进入不同的执行步而永久卡死在 NCCL 集合通信上。</li>
+<li><strong>为什么 Rank 0 连续调用 <code>write_shm()</code> 不会覆盖慢 Worker 尚未读完的 SHM？</strong> 在 <code>run()</code> 路径上，每层 Transformer 的 <code>RowParallelLinear</code> 和末层 <code>ParallelLMHead</code> 都包含 NCCL <code>all_reduce</code> / <code>gather</code>，它们天然充当了跨卡隐式同步点——Rank 0 必须在所有 Worker 都完成 <code>read_shm()</code> 并跑完前向集合通信后，才能返回并开启下一步 <code>write_shm()</code>。但需要注意，对于<strong>不含集合通信</strong>的连续两次 RPC，单槽 SHM 并无读确认（ACK）机制；且若单次 <code>pickle.dumps</code> 超过 <code>1 MiB - 4 B</code>（例如极大 batch 的超长 Prompt Prefill），<code>self.shm.buf[4:n+4] = data</code> 会抛出 <code>ValueError</code>——这正是后文 vLLM V1 引入 <code>ShmRingBuffer</code> 与状态持久化的直接动因。</li>
+</ol>
+</div>
+<p>顺便一提，Nano-vLLM 为缩小 <code>write_shm(&quot;run&quot;, seqs, is_prefill)</code> 的序列化体积，在 <code>nanovllm/engine/sequence.py:72-83</code> 定制了 <code>Sequence.__getstate__</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/sequence.py:72-74</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">__getstate__</span>(<span class="hljs-params">self</span>):
+    last_state = <span class="hljs-variable language_">self</span>.last_token <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.is_prefill <span class="hljs-keyword">else</span> <span class="hljs-variable language_">self</span>.token_ids
+    <span class="hljs-keyword">return</span> (<span class="hljs-variable language_">self</span>.num_tokens, <span class="hljs-variable language_">self</span>.num_prompt_tokens, <span class="hljs-variable language_">self</span>.num_cached_tokens, <span class="hljs-variable language_">self</span>.num_scheduled_tokens, <span class="hljs-variable language_">self</span>.block_table, last_state)
+</code></pre>
+<p>在 Decode 阶段（<code>is_prefill == False</code>），它只传 <code>last_token</code> 一个整数而不是整段历史 <code>token_ids</code> 列表，极大降低了每步 IPC 的拷贝与反序列化开销。</p>
+<hr>
+<h2 id="step-3-显存峰值探测warmupmodel与-kv-cache-精确分配"><span class="step-badge">Step 3</span> 显存峰值探测（<code>warmup_model</code>）与 KV Cache 精确分配</h2>
+<p>部署大语言模型时，物理显存被五类对象瓜分：</p>
+<ol>
+<li><strong>非 PyTorch 固定开销</strong>：CUDA Driver Context、NCCL 通信环缓冲、cuBLAS / FlashAttention 工作区（Workspace）。</li>
+<li><strong>模型权重</strong>：固定常驻显存（由 TP 均分）。</li>
+<li><strong>动态激活峰值（Activation Peak）</strong>：前向传播中残差流、MLP 中间态、Attention 临时张量与 <code>lm_head</code> logits 在最大 Token 预算下冲出的瞬时显存峰值。</li>
+<li><strong>CUDA Graph 静态缓冲与图内存池</strong>（Decode 阶段）。</li>
+<li><strong>KV Cache 物理块池</strong>：目标是把<strong>扣除上述四项后剩余的全部可用显存</strong>都吃满，以最大化并发吞吐。</li>
+</ol>
+<p>静态公式很难精确预测第 1 项与第 3 项（不同算子库、FlashAttention 版本、cuBLAS heuristic 的 workspace 差异巨大）。因此 Nano-vLLM 沿用了 vLLM 的经典做法——<strong>先跑一次最坏情况的 Dummy Prefill 实测峰值，再用实测值反推 KV 块数</strong>。</p>
+<h3 id="31-warmupmodel构造最坏情况的-prefill-压力测试">3.1 <code>warmup_model()</code>：构造最坏情况的 Prefill 压力测试</h3>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py:91-101</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">warmup_model</span>(<span class="hljs-params">self</span>):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        max_num_batched_tokens, max_model_len = <span class="hljs-variable language_">self</span>.config.max_num_batched_tokens, <span class="hljs-variable language_">self</span>.config.max_model_len
+        seq_len = <span class="hljs-built_in">min</span>(max_num_batched_tokens, max_model_len)
+        num_seqs = <span class="hljs-built_in">min</span>(max_num_batched_tokens // seq_len, <span class="hljs-variable language_">self</span>.config.max_num_seqs)
+        seqs = [<span class="hljs-type">Sequence</span>([<span class="hljs-number">0</span>] * seq_len) <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_seqs)]
+        <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs:
+            seq.num_scheduled_tokens = seq_len
+        <span class="hljs-variable language_">self</span>.run(seqs, <span class="hljs-literal">True</span>)
+        torch.cuda.empty_cache()
+</code></pre>
+<p>逐行拆解这里的巧思：</p>
+<ul>
+<li><strong>第 92–93 行</strong>：先清空 PyTorch Caching Allocator 的空闲缓存，再调用 <code>reset_peak_memory_stats()</code>，保证接下来的峰值计数器只统计本次最大预算前向传播。</li>
+<li><strong>第 95–96 行</strong>：构造总 Token 数逼近 <code>max_num_batched_tokens</code> 且单条序列尽量长（达 <code>min(max_num_batched_tokens, max_model_len)</code>）的伪造请求。例如默认 <code>max_num_batched_tokens=16384, max_model_len=4096</code> 时，<code>seq_len=4096, num_seqs=4</code>，总计 16,384 个 token。</li>
+<li><strong>此时尚未分配 <code>self.kv_cache</code>，为什么 <code>self.run(seqs, True)</code> 不会崩溃？</strong>
+<ul>
+<li>构造出的 <code>Sequence</code> 的 <code>block_table</code> 为空列表 <code>[]</code>；在 <code>prepare_prefill()</code> 第 149 行，代码显式检查 <code>if not seq.block_table: continue</code>，跳过 <code>slot_mapping</code> 计算。</li>
+<li>在 <code>Attention.forward()</code>（<code>nanovllm/layers/attention.py:62</code>）中，代码检查 <code>if k_cache.numel() and v_cache.numel():</code> 才调用 <code>store_kvcache</code>，由于此时 <code>module.k_cache</code> 还是初始化时的空张量 <code>torch.tensor([])</code>，KV 写入被安全跳过，直接执行 <code>flash_attn_varlen_func</code>。</li>
+</ul>
+</li>
+<li><strong>第 101 行 <code>torch.cuda.empty_cache()</code> 不可或缺</strong>：将 warmup 期间 PyTorch Caching Allocator 向驱动申请、但现已释放的临时块归还给 CUDA 驱动，使紧接着的 <code>torch.cuda.mem_get_info()</code> 能看到真实的剩余物理显存；与此同时，<code>allocated_bytes.all.peak</code> 统计指标仍保留着刚才测得的最高水位。</li>
+</ul>
+<h3 id="32-allocatekvcache显存余额公式的严格推导">3.2 <code>allocate_kv_cache()</code>：显存余额公式的严格推导</h3>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py:103-121</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">allocate_kv_cache</span>(<span class="hljs-params">self</span>):
+        config = <span class="hljs-variable language_">self</span>.config
+        hf_config = config.hf_config
+        free, total = torch.cuda.mem_get_info()
+        used = total - free
+        peak = torch.cuda.memory_stats()[<span class="hljs-string">&quot;allocated_bytes.all.peak&quot;</span>]
+        current = torch.cuda.memory_stats()[<span class="hljs-string">&quot;allocated_bytes.all.current&quot;</span>]
+        num_kv_heads = hf_config.num_key_value_heads // <span class="hljs-variable language_">self</span>.world_size
+        head_dim = <span class="hljs-built_in">getattr</span>(hf_config, <span class="hljs-string">&quot;head_dim&quot;</span>, hf_config.hidden_size // hf_config.num_attention_heads)
+        block_bytes = <span class="hljs-number">2</span> * hf_config.num_hidden_layers * <span class="hljs-variable language_">self</span>.block_size * num_kv_heads * head_dim * hf_config.dtype.itemsize
+        config.num_kvcache_blocks = <span class="hljs-built_in">int</span>(total * config.gpu_memory_utilization - used - peak + current) // block_bytes
+        <span class="hljs-keyword">assert</span> config.num_kvcache_blocks &gt; <span class="hljs-number">0</span>
+        <span class="hljs-variable language_">self</span>.kv_cache = torch.empty(<span class="hljs-number">2</span>, hf_config.num_hidden_layers, config.num_kvcache_blocks, <span class="hljs-variable language_">self</span>.block_size, num_kv_heads, head_dim)
+        layer_id = <span class="hljs-number">0</span>
+        <span class="hljs-keyword">for</span> module <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.model.modules():
+            <span class="hljs-keyword">if</span> <span class="hljs-built_in">hasattr</span>(module, <span class="hljs-string">&quot;k_cache&quot;</span>) <span class="hljs-keyword">and</span> <span class="hljs-built_in">hasattr</span>(module, <span class="hljs-string">&quot;v_cache&quot;</span>):
+                module.k_cache = <span class="hljs-variable language_">self</span>.kv_cache[<span class="hljs-number">0</span>, layer_id]
+                module.v_cache = <span class="hljs-variable language_">self</span>.kv_cache[<span class="hljs-number">1</span>, layer_id]
+                layer_id += <span class="hljs-number">1</span>
+</code></pre>
+<p>这里最核心、也是阅读源码时最容易困惑的一行是第 113 行：</p>
+<div class="formula-card"><p class="box-label">核心推导 · KV 块字节数与最大可分配块数公式</p>
+<p><strong>第一步：单个物理块在单张 GPU 上横跨全部层的字节数</strong></p>
+<p>对于总层数 $L$、块大小 $B_{\text{blk}}$、模型总 KV 头数 $H_{\text{kv}}$、张量并行度 $TP$、单头维度 $d_{\text{head}}$ 与数据类型字节宽度 $\text{sizeof}(\text{dtype})$，系数 $2$ 对应 Key 与 Value 两份缓存：</p>
+<p>\[\text{block\_bytes} = 2 \times L \times B_{\text{blk}} \times \frac{H_{\text{kv}}}{TP} \times d_{\text{head}} \times \text{sizeof}(\text{dtype})\]</p>
+<p><strong>第二步：为什么显存余额公式必须写作 <code>total * u - used - peak + current</code>？</strong></p>
+<p>明确三个内存读数的口径边界：</p>
+<ul>
+<li>$\text{used} = \text{total} - \text{free}$（来自驱动级 <code>cudaMemGetInfo</code>）：包含<strong>当前常驻的 PyTorch 活跃张量</strong>（权重等，即 $\text{current}$）$+$ CUDA Context / NCCL / cuBLAS 工作区 $+$ Allocator 内部碎片。</li>
+<li>$\text{peak}$（来自 PyTorch 统计 <code>allocated_bytes.all.peak</code>）：等于 warmup 峰值瞬间的所有活跃 PyTorch 张量之和，即 $\text{current} + \Delta_{\text{act}}$（其中 $\Delta_{\text{act}}$ 是激活与临时张量的瞬时增量）。</li>
+<li>$\text{current}$（来自 PyTorch 统计 <code>allocated_bytes.all.current</code>）：当前仍存活的 PyTorch 张量字节数（主要是模型权重）。</li>
+</ul>
+<p>将非 KV 显存的最坏峰值拆解为“当前已占物理显存”加上“运行期激活增量”：</p>
+<p>\[M_{\text{non-KV}} = \text{used} + \Delta_{\text{act}} = \text{used} + (\text{peak} - \text{current})\]</p>
+<p>用目标显存上限 $\text{total} \cdot u$（其中 $u = \text{gpu\_memory\_utilization}$，默认 $0.9$）减去 $M_{\text{non-KV}}$，得到可供 KV Cache 独占的字节预算：</p>
+<p>\[M_{\text{KV}} = \text{total} \cdot u - \bigl(\text{used} + \text{peak} - \text{current}\bigr) = \text{total} \cdot u - \text{used} - \text{peak} + \text{current}\]</p>
+<p>最终向下取整得到全局物理块总数：</p>
+<p>\[\text{num\_kvcache\_blocks} = \left\lfloor \frac{\text{total} \cdot u - \text{used} - \text{peak} + \text{current}}{\text{block\_bytes}} \right\rfloor\]</p>
+</div>
+<p><strong>如果漏掉 <code>+ current</code> 会发生什么？</strong> 模型权重（约占数十 GB）既被算进了 <code>used</code>，又被算进了 <code>peak</code>，会被<strong>双重扣减</strong>！在 24 GiB 显存上部署 8B 模型（权重约 15.3 GiB）时，双重扣减会直接把 $M_{\text{KV}}$ 算成负数，触发第 114 行 <code>assert config.num_kvcache_blocks &gt; 0</code> 失败。</p>
+<p>另外注意两个实现细节：</p>
+<ul>
+<li><strong>第 111 行 <code>getattr(hf_config, &quot;head_dim&quot;, ...)</code></strong>：Qwen3 系列在 <code>config.json</code> 中显式指定 <code>head_dim = 128</code>（例如 Qwen3-0.6B 的 <code>hidden_size = 1024, num_attention_heads = 16</code>，若硬算 <code>1024 // 16 = 64</code> 会严重算错 KV 维度！）。优先读取 <code>hf_config.head_dim</code> 避免此坑。</li>
+<li><strong>第 115–121 行单一连续 6D 张量 + 视图绑定</strong>：<code>self.kv_cache</code> 一次申请连续显存，形状为：</li>
+</ul>
+<p>\[[2,\; L,\; N_{\text{blocks}},\; B_{\text{blk}},\; H_{\text{kv}}/TP,\; d_{\text{head}}]\]</p>
+<p>随后遍历 <code>self.model.modules()</code>，把 <code>self.kv_cache[0, layer_id]</code> 和 <code>self.kv_cache[1, layer_id]</code> 作为零拷贝切片视图分别挂到每一层 <code>Attention</code> 的 <code>module.k_cache</code> 与 <code>module.v_cache</code> 上（形状均为 $[N_{\text{blocks}}, B_{\text{blk}}, H_{\text{kv}}/TP, d_{\text{head}}]$）。由于单一物理块在最内侧维度 $(B_{\text{blk}}, H_{\text{kv}}/TP, d_{\text{head}})$ 上内存完全连续，<a href="../attention-triton-kv/">Part 5</a> 中的 Triton <code>store_kvcache_kernel</code> 只需用标量槽位号 <code>slot * D</code> 就能一次向量化写入整条 K/V 向量。</p>
+<hr>
+<h2 id="step-4-批张量打包prepareprefillpreparedecode-与异步-h2d"><span class="step-badge">Step 4</span> 批张量打包：<code>prepare_prefill</code>、<code>prepare_decode</code> 与异步 H2D</h2>
+<p>调度器 <code>Scheduler.schedule()</code> 返回的是一组 Python <code>Sequence</code> 对象。<code>ModelRunner</code> 必须把这批变长请求转换成 FlashAttention 与 Triton 算子所需的紧凑 GPU 张量，并注入全局上下文 <code>Context</code>（<code>nanovllm/utils/context.py</code>）。</p>
+<h3 id="41-为什么采用-1d-ragged-展平而非-2d-padding">4.1 为什么采用 1D Ragged 展平而非 2D Padding？</h3>
+<p>假设同一 Prefill 批次中有两条序列，未缓存长度分别为 32 token 与 4,096 token。若打包为 2D 张量 <code>[2, 4096]</code> 并补零，近 50% 的矩阵乘与激活显存都会浪费在无效 <code>&lt;pad&gt;</code> token 上。Nano-vLLM 与 FlashAttention-2 的 <code>flash_attn_varlen_func</code> 对齐，将整个批次的所有有效 token 首尾拼接成 <strong>1D Ragged（参差展平）张量</strong>，总长度为 $T = \sum_i L_q^{(i)}$，再用前缀和数组 <code>cu_seqlens_q</code> / <code>cu_seqlens_k</code> 标记每条序列的起止边界。</p>
+<h3 id="42-逐行解剖-prepareprefill支持-prefix-cache-与-chunked-prefill">4.2 逐行解剖 <code>prepare_prefill()</code>（支持 Prefix Cache 与 Chunked Prefill）</h3>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py:123-170</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">prepare_block_tables</span>(<span class="hljs-params">self, seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>]</span>):
+        max_len = <span class="hljs-built_in">max</span>(<span class="hljs-built_in">len</span>(seq.block_table) <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs)
+        block_tables = [seq.block_table + [-<span class="hljs-number">1</span>] * (max_len - <span class="hljs-built_in">len</span>(seq.block_table)) <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs]
+        block_tables = torch.tensor(block_tables, dtype=torch.int32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        <span class="hljs-keyword">return</span> block_tables
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">prepare_prefill</span>(<span class="hljs-params">self, seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>]</span>):
+        input_ids = []
+        positions = []
+        cu_seqlens_q = [<span class="hljs-number">0</span>]
+        cu_seqlens_k = [<span class="hljs-number">0</span>]
+        max_seqlen_q = <span class="hljs-number">0</span>
+        max_seqlen_k = <span class="hljs-number">0</span>
+        slot_mapping = []
+        block_tables = <span class="hljs-literal">None</span>
+        <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs:
+            start = seq.num_cached_tokens
+            seqlen_q = seq.num_scheduled_tokens
+            end = start + seqlen_q
+            seqlen_k = end
+            input_ids.extend(seq[start:end])
+            positions.extend(<span class="hljs-built_in">range</span>(start, end))
+            cu_seqlens_q.append(cu_seqlens_q[-<span class="hljs-number">1</span>] + seqlen_q)
+            cu_seqlens_k.append(cu_seqlens_k[-<span class="hljs-number">1</span>] + seqlen_k)
+            max_seqlen_q = <span class="hljs-built_in">max</span>(seqlen_q, max_seqlen_q)
+            max_seqlen_k = <span class="hljs-built_in">max</span>(seqlen_k, max_seqlen_k)
+            <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> seq.block_table:    <span class="hljs-comment"># warmup</span>
+                <span class="hljs-keyword">continue</span>
+            start_block = start // <span class="hljs-variable language_">self</span>.block_size
+            end_block = (end + <span class="hljs-variable language_">self</span>.block_size - <span class="hljs-number">1</span>) // <span class="hljs-variable language_">self</span>.block_size
+            <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(start_block, end_block):
+                slot_start = seq.block_table[i] * <span class="hljs-variable language_">self</span>.block_size
+                <span class="hljs-keyword">if</span> i == start_block:
+                    slot_start += start % <span class="hljs-variable language_">self</span>.block_size
+                <span class="hljs-keyword">if</span> i != end_block - <span class="hljs-number">1</span>:
+                    slot_end = seq.block_table[i] * <span class="hljs-variable language_">self</span>.block_size + <span class="hljs-variable language_">self</span>.block_size
+                <span class="hljs-keyword">else</span>:
+                    slot_end = seq.block_table[i] * <span class="hljs-variable language_">self</span>.block_size + end - i * <span class="hljs-variable language_">self</span>.block_size
+                slot_mapping.extend(<span class="hljs-built_in">range</span>(slot_start, slot_end))
+        <span class="hljs-keyword">if</span> cu_seqlens_k[-<span class="hljs-number">1</span>] &gt; cu_seqlens_q[-<span class="hljs-number">1</span>]:    <span class="hljs-comment"># prefix cache</span>
+            block_tables = <span class="hljs-variable language_">self</span>.prepare_block_tables(seqs)
+        input_ids = torch.tensor(input_ids, dtype=torch.int64, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        positions = torch.tensor(positions, dtype=torch.int64, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        cu_seqlens_q = torch.tensor(cu_seqlens_q, dtype=torch.int32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        cu_seqlens_k = torch.tensor(cu_seqlens_k, dtype=torch.int32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        slot_mapping = torch.tensor(slot_mapping, dtype=torch.int32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        set_context(<span class="hljs-literal">True</span>, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, slot_mapping, <span class="hljs-literal">None</span>, block_tables)
+        <span class="hljs-keyword">return</span> input_ids, positions
+</code></pre>
+<p>这段逻辑把<strong>无缓存全量 Prefill</strong>、<strong>前缀缓存命中（Prefix Cache Hit）</strong>与<strong>分块预填充（Chunked Prefill）</strong>统一进了同一套索引计算，重点盯住四个关键不变量：</p>
+<ol>
+<li><strong><code>cu_seqlens_q</code> 与 <code>cu_seqlens_k</code> 的本质差异（第 139–146 行）</strong>：
+<ul>
+<li><code>start = seq.num_cached_tokens</code> 是已经写入 KV Cache 的历史前缀长度；</li>
+<li><code>seqlen_q = seq.num_scheduled_tokens</code> 是本步实际要过 QKV 投影与 MLP 的新 token 数量，因此 <code>input_ids</code> 和 <code>positions</code> 只取半开区间 <code>[start, end)</code>；</li>
+<li>但因果注意力计算时，区间 <code>[start, end)</code> 内的每个 Query 必须能够看到<strong>从 0 到 <code>end</code> 的全部历史 Key/Value</strong>，所以 <code>seqlen_k = end = start + seqlen_q</code>！</li>
+<li>当没有前缀缓存也没有前序分块时（<code>start == 0</code>），<code>seqlen_k == seqlen_q</code>；只要存在任意缓存前缀（<code>start &gt; 0</code>），就有 <code>seqlen_k &gt; seqlen_q</code>，此时 FlashAttention 的 <code>causal=True</code> 会自动将因果掩码对齐到右下角（即第 $j$ 个 Query 的逻辑位置为 $\text{start} + j$，可看到 $[0, \text{start} + j]$ 的所有 Key）。</li>
+</ul>
+</li>
+<li><strong><code>slot_mapping</code> 精确跳过已缓存区间（第 151–161 行）</strong>：
+<ul>
+<li>仅遍历覆盖 <code>[start, end)</code> 的物理块范围 <code>range(start_block, end_block)</code>：当 <code>start</code> 块对齐（前缀缓存命中整块）时，<code>start_block</code> 即为已缓存块数、<code>start % block_size == 0</code>；当分块预填充从块内中途恢复时，<code>start % block_size</code> 精确补足首块起始偏移。</li>
+<li>末块（<code>i == end_block - 1</code>）的结束偏移为 <code>end - i * self.block_size</code>，而非整块大小。</li>
+<li>最终严格满足不变量：$\text{len}(\text{slot\_mapping}) = \text{cu\_seqlens\_q}[-1] = \text{len}(\text{input\_ids})$，确保 Triton 写入内核绝不会覆盖只读共享的前缀缓存块！</li>
+</ul>
+</li>
+<li><strong><code>cu_seqlens_k[-1] &gt; cu_seqlens_q[-1]</code> 触发 <code>block_tables</code>（第 162–163 行）</strong>：
+<ul>
+<li>只有当批次中<strong>至少一条序列</strong>拥有已缓存前缀（<code>start &gt; 0</code>）时，总 Key 长度才严格大于总 Query 长度。</li>
+<li>此时才构建用 <code>-1</code> 右填充的 2D <code>block_tables</code>，指示 <a href="../attention-triton-kv/">Part 5</a> 中的 <code>Attention.forward</code> 将 <code>k, v</code> 切换为全局分页池 <code>k_cache, v_cache</code>，通过页表读取历史与刚写入的全部 KV。反之若全无缓存（<code>block_tables is None</code>），<code>flash_attn_varlen_func</code> 直接读取刚刚投影出的连续 <code>k, v</code> 张量，省去页表间接寻址开销。</li>
+</ul>
+</li>
+<li><strong><code>pin_memory=True</code> + <code>.cuda(non_blocking=True)</code> 异步 H2D（第 164–168 行）</strong>：
+<ul>
+<li>普通 Python 列表转成的 CPU 张量位于<strong>可分页内存（pageable memory）</strong>中，操作系统随时可能换出其物理页，GPU DMA 引擎无法直接访问。如果对可分页张量调用 <code>.cuda(non_blocking=True)</code>，CUDA 驱动不得不在主机端同步拷贝到临时锁页缓冲中，导致 <code>non_blocking=True</code> 退化为同步阻塞。</li>
+<li>配合 <code>pin_memory=True</code> 锁定物理页后，五个元数据张量可通过 PCIe DMA 流水化异步发射到当前 CUDA Stream，CPU 无需等待拷贝结束即可继续往下推进。</li>
+</ul>
+</li>
+</ol>
+<h3 id="43-preparedecode-与-preparesample">4.3 <code>prepare_decode()</code> 与 <code>prepare_sample()</code></h3>
+<p>进入 Decode 阶段后，每条活跃序列每步只推进 <strong>1 个新 token</strong>（<code>model_runner.py:172-193</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py:172-193</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">prepare_decode</span>(<span class="hljs-params">self, seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>]</span>):
+        input_ids = []
+        positions = []
+        slot_mapping = []
+        context_lens = []
+        <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs:
+            input_ids.append(seq.last_token)
+            positions.append(<span class="hljs-built_in">len</span>(seq) - <span class="hljs-number">1</span>)
+            context_lens.append(<span class="hljs-built_in">len</span>(seq))
+            slot_mapping.append(seq.block_table[-<span class="hljs-number">1</span>] * <span class="hljs-variable language_">self</span>.block_size + seq.last_block_num_tokens  - <span class="hljs-number">1</span>)
+        input_ids = torch.tensor(input_ids, dtype=torch.int64, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        positions = torch.tensor(positions, dtype=torch.int64, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        slot_mapping = torch.tensor(slot_mapping, dtype=torch.int32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        context_lens = torch.tensor(context_lens, dtype=torch.int32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        block_tables = <span class="hljs-variable language_">self</span>.prepare_block_tables(seqs)
+        set_context(<span class="hljs-literal">False</span>, slot_mapping=slot_mapping, context_lens=context_lens, block_tables=block_tables)
+        <span class="hljs-keyword">return</span> input_ids, positions
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">prepare_sample</span>(<span class="hljs-params">self, seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>]</span>):
+        temperatures = [seq.temperature <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs]
+        temperatures = torch.tensor(temperatures, dtype=torch.float32, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+        <span class="hljs-keyword">return</span> temperatures
+</code></pre>
+<p>注意第 179–181 行的三个索引关系（假设 <code>seq</code> 刚追加完上一步采样结果，当前总长为 <code>len(seq)</code>）：</p>
+<ul>
+<li><code>positions = len(seq) - 1</code>：0-indexed 位置编码，对应这个最新 token 的 RoPE 位置。</li>
+<li><code>context_lens = len(seq)</code>：FlashAttention <code>flash_attn_with_kvcache</code> 所需的有效上下文总长（包含即将写入的当前 token）。</li>
+<li><code>slot_mapping = seq.block_table[-1] * self.block_size + seq.last_block_num_tokens - 1</code>：由于 <code>Scheduler</code> 在 Decode 前已通过 <code>may_append()</code> 保证尾块存在且 <code>last_block_num_tokens</code> $\in [1, B_{\text{blk}}]$，减 1 即为当前 token 在最后一块内的精确物理槽位。</li>
+</ul>
+<hr>
+<h2 id="step-5-执行闭环runmodel-与-run"><span class="step-badge">Step 5</span> 执行闭环：<code>run_model()</code> 与 <code>run()</code></h2>
+<p>所有准备工作汇聚于 <code>run_model()</code> 与 <code>run()</code>（<code>model_runner.py:195-220</code>）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/model_runner.py:195-220</span>
+<span class="hljs-meta">    @torch.inference_mode()</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">run_model</span>(<span class="hljs-params">self, input_ids: torch.Tensor, positions: torch.Tensor, is_prefill: <span class="hljs-built_in">bool</span></span>):
+        <span class="hljs-keyword">if</span> is_prefill <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.enforce_eager <span class="hljs-keyword">or</span> input_ids.size(<span class="hljs-number">0</span>) &gt; <span class="hljs-number">512</span>:
+            <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.model.compute_logits(<span class="hljs-variable language_">self</span>.model(input_ids, positions))
+        <span class="hljs-keyword">else</span>:
+            bs = input_ids.size(<span class="hljs-number">0</span>)
+            context = get_context()
+            graph = <span class="hljs-variable language_">self</span>.graphs[<span class="hljs-built_in">next</span>(x <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.graph_bs <span class="hljs-keyword">if</span> x &gt;= bs)]
+            graph_vars = <span class="hljs-variable language_">self</span>.graph_vars
+            graph_vars[<span class="hljs-string">&quot;input_ids&quot;</span>][:bs] = input_ids
+            graph_vars[<span class="hljs-string">&quot;positions&quot;</span>][:bs] = positions
+            graph_vars[<span class="hljs-string">&quot;slot_mapping&quot;</span>].fill_(-<span class="hljs-number">1</span>)
+            graph_vars[<span class="hljs-string">&quot;slot_mapping&quot;</span>][:bs] = context.slot_mapping
+            graph_vars[<span class="hljs-string">&quot;context_lens&quot;</span>].zero_()
+            graph_vars[<span class="hljs-string">&quot;context_lens&quot;</span>][:bs] = context.context_lens
+            graph_vars[<span class="hljs-string">&quot;block_tables&quot;</span>][:bs, :context.block_tables.size(<span class="hljs-number">1</span>)] = context.block_tables
+            graph.replay()
+            <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.model.compute_logits(graph_vars[<span class="hljs-string">&quot;outputs&quot;</span>][:bs])
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">run</span>(<span class="hljs-params">self, seqs: <span class="hljs-built_in">list</span>[<span class="hljs-type">Sequence</span>], is_prefill: <span class="hljs-built_in">bool</span></span>) -&gt; <span class="hljs-built_in">list</span>[<span class="hljs-built_in">int</span>]:
+        input_ids, positions = <span class="hljs-variable language_">self</span>.prepare_prefill(seqs) <span class="hljs-keyword">if</span> is_prefill <span class="hljs-keyword">else</span> <span class="hljs-variable language_">self</span>.prepare_decode(seqs)
+        temperatures = <span class="hljs-variable language_">self</span>.prepare_sample(seqs) <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.rank == <span class="hljs-number">0</span> <span class="hljs-keyword">else</span> <span class="hljs-literal">None</span>
+        logits = <span class="hljs-variable language_">self</span>.run_model(input_ids, positions, is_prefill)
+        token_ids = <span class="hljs-variable language_">self</span>.sampler(logits, temperatures).tolist() <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.rank == <span class="hljs-number">0</span> <span class="hljs-keyword">else</span> <span class="hljs-literal">None</span>
+        reset_context()
+        <span class="hljs-keyword">return</span> token_ids
+</code></pre>
+<p>梳理完整单步数据流中的四个设计要点：</p>
+<ol>
+<li><strong><code>@torch.inference_mode()</code> 而非 <code>torch.no_grad()</code></strong>：彻底关闭 Autograd 版本计数器与 View 追踪，单算子 Python 调度开销更低，且禁止任何意外的就地梯度追踪。</li>
+<li><strong>Eager vs CUDA Graph 分流</strong>：Prefill、强制 Eager 或 Decode 批大小超过 512 时走 Eager 路径；其余纯 Decode 批次把张量拷贝进预分配静态缓冲 <code>graph_vars</code> 后执行 <code>graph.replay()</code>（注意 <code>slot_mapping.fill_(-1)</code> 与 <code>context_lens.zero_()</code> 如何屏蔽填充槽位，完整机制见 <a href="../cuda-graph-capture/">Part 6：CUDA Graph 捕获与回放</a>）。</li>
+<li><strong>非对称采样（Rank 0 独占）</strong>：<code>ParallelLMHead</code> 在前向末尾把切分后的词表 logits 聚合到 Rank 0（非零 Rank 返回 <code>None</code>），因此 <code>prepare_sample()</code> 与 <code>self.sampler(logits, temperatures).tolist()</code> 只在 <code>self.rank == 0</code> 上执行。注意 <code>.tolist()</code> 是整步唯一一次显式 D2H 同步点，它将本步采样出的 <code>bs</code> 个整数带回 CPU 交给 <code>Scheduler.postprocess()</code>。</li>
+<li><strong><code>reset_context()</code> 防止显存滞留</strong>：每步结束后立即重置全局 <code>_CONTEXT = Context()</code>，释放对本步临时 GPU 张量（<code>cu_seqlens_*</code>, <code>slot_mapping</code>, <code>block_tables</code>）的强引用。</li>
+</ol>
+<hr>
+<h2 id="step-6-vllm-v1-生产级延伸持久化-batch-状态与零拷贝-tensor-arena"><span class="step-badge">Step 6</span> vLLM V1 生产级延伸：持久化 Batch 状态与零拷贝 Tensor Arena</h2>
+<p>对照真实生产代码 <code>vllm/v1/worker/gpu/model_runner.py</code>、<code>vllm/v1/worker/gpu/states.py</code>、<code>vllm/v1/worker/gpu/block_table.py</code>、<code>vllm/v1/worker/gpu/input_batch.py</code> 与 <code>docs/design/shm_tensor_arena.md</code>，可以看到 Nano-vLLM 的 <code>ModelRunner</code> 在高并发与多模态 TP 生产场景下面临两大瓶颈，而 vLLM V1 给出了系统级重构：</p>
+<h3 id="61-瓶颈一每步重传与重建全量状态-持久化状态表-增量-diff">6.1 瓶颈一：每步重传与重建全量状态 → 持久化状态表 + 增量 Diff</h3>
+<p>在 Nano-vLLM 中，即便有 256 个长序列正在 Decode（每个序列的 <code>block_table</code> 长达上百项），每一步 Rank 0 仍要把这 256 个 <code>Sequence</code> 全部 <code>pickle.dumps</code> 塞进 SHM，Worker 再全量重建二维 <code>block_tables</code> 并重新 H2D 拷贝整张页表。</p>
+<p>vLLM V1 的 <code>GPUModelRunner</code>（<code>vllm/v1/worker/gpu/model_runner.py</code>）将活跃请求状态<strong>持久化常驻在 Worker 侧</strong>：</p>
+<ul>
+<li><strong><code>RequestState</code>（<code>vllm/v1/worker/gpu/states.py</code>）</strong>：预分配最大并发槽位 <code>max_num_reqs</code>，维护 <code>req_id_to_index</code> 映射以及 <code>all_token_ids</code>（默认使用 UVA 统一虚拟寻址的 <code>StagedWriteTensor</code>，避免数 GB 的 token 历史占用宝贵 GPU 显存）、<code>prompt_len</code>、<code>prefill_len</code>、<code>num_computed_tokens</code> 与 <code>last_sampled_tokens</code>。</li>
+<li><strong><code>BlockTables</code>（<code>vllm/v1/worker/gpu/block_table.py</code>）</strong>：按 KV Cache 分组（支持全注意力 + 滑动窗口 + Mamba 混合架构）持久化维护 <code>StagedWriteTensor</code> 页表与 128 字节对齐的 <code>slot_mappings</code>。</li>
+<li><strong><code>InputBuffers</code> 与 <code>InputBatch</code>（<code>vllm/v1/worker/gpu/input_batch.py</code>）</strong>：预分配最大 Token 预算的静态 GPU 缓冲区，单步可同时混装 Prefill 切片与 Decode 请求。</li>
+</ul>
+<p>于是每一步 <code>Scheduler</code> 发给 Worker 的 <code>SchedulerOutput</code>（<code>vllm/v1/core/sched/output.py</code>）只包含<strong>轻量增量 Diff</strong>：</p>
+<ul>
+<li>已完成/被抢占请求只传 ID 集合（<code>finished_req_ids</code> / <code>preempted_req_ids</code>）$\rightarrow$ <code>finish_requests()</code> 按 <code>sorted()</code> 确定性顺序释放槽位（保证所有 TP Rank 槽位索引严格一致）；</li>
+<li>新准入请求传 <code>scheduled_new_reqs: list[NewRequestData]</code> $\rightarrow$ <code>add_requests()</code> 写入新槽位与采样参数；</li>
+<li>仍在运行的老请求仅传 <code>scheduled_cached_reqs: CachedRequestData</code>（仅含本步<strong>新追加的</strong> <code>new_block_ids</code> 与更新后的 <code>num_computed_tokens</code>，不再重发整张页表和历史 token！）$\rightarrow$ <code>update_requests()</code> 增量追加，最后统一 <code>apply_staged_writes()</code> 批量提交到 GPU。</li>
+</ul>
+<h3 id="62-瓶颈二单槽-1-mib-in-band-pickle-messagequeue-与-shmtensorarena">6.2 瓶颈二：单槽 1 MiB In-Band Pickle → <code>MessageQueue</code> 与 <code>ShmTensorArena</code></h3>
+<p>Nano-vLLM 的 <code>write_shm</code> 把对象整体 <code>pickle.dumps</code> 到 1 MiB 共享内存。对于纯文本 Decode 这已经足够快，但一旦遇到多模态模型（例如 4K×4K 原生分辨率图像约 <strong>200 MB</strong> 的 BF16 <code>pixel_values</code> 张量），传统 in-band pickle 会造成灾难性停顿：</p>
+<p>vLLM V1 的 IPC 传输层（<code>vllm/distributed/device_communicators/shm_broadcast.py</code> 与 <code>docs/design/shm_tensor_arena.md</code>）经历了三代演进：</p>
+<ol>
+<li><strong>无锁环形缓冲 <code>ShmRingBuffer</code></strong>：取代单槽缓冲，支持单写多读（Single-Writer / N-Reader）流水并发，通过内存屏障与每读者完成标志（per-reader done flags）避免阻塞。</li>
+<li><strong>协议 5 带外通道（<code>_reduce_tensor</code>）</strong>：通过 <code>PickleBuffer</code> 将 CPU 张量字节剥离出 pickle 流，避免约 1.3 秒的序列化字节拷贝；但大载荷溢出走 ZMQ <code>send_multipart</code> 时，在 TP=$N$ 节点上仍产生 <strong>$N$ 次跨进程传输拷贝</strong>，且读者拿到的 ZMQ 帧是<strong>可分页内存</strong>，H2D 拷贝仍要付出首次缺页中断与 staging 代价。</li>
+<li><strong>零拷贝锁页共享内存池 <code>ShmTensorArena</code>（<code>--enable-shm-tensor-arena</code>，实验性特性）</strong>：
+<ul>
+<li>预留固定槽位（默认 <strong>8 slots × 256 MB</strong>，延迟分页且经 <code>check_shm_free_space</code> 保护防止 <code>SIGBUS</code>）。</li>
+<li>写端 <code>_ArenaPickler.reducer_override</code> 拦截 $\ge 8\text{ MB}$ 的连续 CPU <code>Tensor</code>/<code>Parameter</code>，执行<strong>唯一一次</strong>多线程 <code>memcpy</code> 写入空闲槽位，并在 pickle 流里只留下约 100 字节的重构存根；若槽位满或张量过大，写端<strong>永不阻塞</strong>，无缝回退到 <code>_reduce_tensor</code> 通道。</li>
+<li>读端通过 <code>_rebuild_arena_tensor</code> 建立共享内存的<strong>零拷贝视图</strong>，并在首次使用时对整块 Arena 映射一次性调用 <code>cudaHostRegister</code> 锁页——把 TP=4 下的 200 MB 图像传输从 <strong>4 次拷贝 + 可分页 H2D</strong> 压缩为 <strong>1 次拷贝 + 真 DMA 锁页 H2D（~10 ms）</strong>，在多模态基准中将单图全卡空闲停顿从旧版 in-band pickle 的 <strong>1,318 ms</strong> 降至 <strong>351 ms</strong> 量级。</li>
+<li><strong>槽位安全回收</strong>：借助 <code>weakref.finalize</code> 绑定底层存储生命周期，并在锁页异步 DMA 路径上叠加 <code>flush_releases</code> 的 CUDA Event 非阻塞查询（<code>event.query()</code>），确保所有读者的异步 H2D 均已彻底完成后才允许写端复用该槽位。</li>
+</ul>
+</li>
+</ol>
+<div class="compare-grid">
+  <div class="compare-card">
+    <h4>Nano-vLLM · <code>ModelRunner</code></h4>
+    <ul>
+      <li><strong>IPC 通道</strong>：固定 1 MiB 单槽 <code>SharedMemory</code> + <code>pickle.dumps</code> + <code>Event</code>。</li>
+      <li><strong>状态管理</strong>：无状态 Worker，每步重新序列化并打包全部 <code>Sequence</code> 的 <code>block_tables</code>。</li>
+      <li><strong>批形态</strong>：Prefill 与 Decode 分离，各自通过全局 <code>Context</code> 传递元数据。</li>
+      <li><strong>显存探测</strong>：<code>warmup_model()</code> 单次满载 Prefill + <code>mem_get_info</code> 反推单一均匀 KV 池。</li>
+    </ul>
+  </div>
+  <div class="compare-card">
+    <h4>vLLM V1 · <code>GPUModelRunner</code></h4>
+    <ul>
+      <li><strong>IPC 通道</strong>：无锁 <code>ShmRingBuffer</code> + 带外 <code>_reduce_tensor</code> + 锁页零拷贝 <code>ShmTensorArena</code>。</li>
+      <li><strong>状态管理</strong>：持久化 <code>RequestState</code> / <code>BlockTables</code>（UVA + <code>StagedWriteTensor</code>），每步仅传增量 Diff。</li>
+      <li><strong>批形态</strong>：统一 <code>InputBatch</code> 支持 Chunked Prefill + Decode 混批、投机采样与混合注意力。</li>
+      <li><strong>显存探测</strong>：<code>profile_run()</code> 支持多模态 Encoder 预算、<code>ExtensibleKVCache</code> 与多组 KV 配置。</li>
+    </ul>
+  </div>
+</div>
+<hr>
+<h2 id="工程自测与源码思考题">工程自测与源码思考题</h2>
+<details class="problem-details"><summary>思考题 1：精确计算 Qwen3-8B 在 24 GiB 与 80 GiB GPU 上的 <code>num_kvcache_blocks</code></summary><div class="details-body"><p><strong>已知条件</strong>：Qwen3-8B 配置为 $L = 36$ 层、$H_q = 32$、$H_{\text{kv}} = 8$、$d_{\text{head}} = 128$、$\text{dtype} = \text{bfloat16}$（2 B）、$B_{\text{blk}} = 256$、$TP = 1$、$u = 0.9$。假设 <code>warmup_model()</code> 结束后测得：<code>current = 15,630 MiB</code>（权重常驻）、<code>used = 16,384 MiB</code>（含 CUDA/cuBLAS 开销）、<code>peak = 17,430 MiB</code>（含 1,800 MiB 激活峰值）。</p>
+<ol>
+<li>计算单块 KV 缓存字节数 <code>block_bytes</code>（以 MiB 表示）。</li>
+<li>分别计算在 24 GiB（<code>24,576 MiB</code>）与 80 GiB（<code>81,920 MiB</code>）显存下 <code>config.num_kvcache_blocks</code> 与可容纳的总 KV Token 数。</li>
+<li>如果代码误将第 113 行写成 <code>int(total * u - used - peak) // block_bytes</code>（漏掉 <code>+ current</code>），在 24 GiB 卡上会发生什么？</li>
+</ol>
+<p><strong>解答与推导</strong>：</p>
+<ol>
+<li><strong>单块字节数</strong>：</li>
+</ol>
+<p>\[\text{block\_bytes} = 2 \times 36 \times 256 \times \frac{8}{1} \times 128 \times 2 = 37{,}748{,}736\text{ B} = 36\text{ MiB}\]</p>
+<p>（若采用 $TP = 2$，单卡 $H_{\text{kv}}/TP = 4$，则单块降为 $18\text{ MiB}$。）</p>
+<ol start="2">
+<li>
+<p><strong>24 GiB GPU（<code>total = 24,576 MiB</code>）</strong>：</p>
+<ul>
+<li>目标上限：$24{,}576 \times 0.9 = 22{,}118.4\text{ MiB}$</li>
+<li>KV 预算：$M_{\text{KV}} = 22{,}118.4 - 16{,}384 - 17{,}430 + 15{,}630 = 3{,}934.4\text{ MiB}$</li>
+<li>物理块数：$\lfloor 3{,}934.4 / 36 \rfloor = \mathbf{109\text{ blocks}}$，可存 $109 \times 256 = \mathbf{27{,}904\text{ tokens}}$。</li>
+</ul>
+<p><strong>80 GiB GPU（<code>total = 81,920 MiB</code>）</strong>：</p>
+<ul>
+<li>目标上限：$81{,}920 \times 0.9 = 73{,}728\text{ MiB}$</li>
+<li>KV 预算：$M_{\text{KV}} = 73{,}728 - 16{,}384 - 17{,}430 + 15{,}630 = 55{,}544\text{ MiB}$</li>
+<li>物理块数：$\lfloor 55{,}544 / 36 \rfloor = \mathbf{1{,}542\text{ blocks}}$，可存 $1{,}542 \times 256 = \mathbf{394{,}752\text{ tokens}}$。</li>
+</ul>
+</li>
+<li>
+<p><strong>漏掉 <code>+ current</code> 的后果</strong>：24 GiB 卡上 $M_{\text{KV}} = 22{,}118.4 - 16{,}384 - 17{,}430 = -11{,}695.6\text{ MiB} < 0$，模型权重被双重扣除，直接触发 <code>assert config.num_kvcache_blocks &gt; 0</code> 启动崩溃。</p>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 2：手动追踪前缀缓存命中时 <code>prepare_prefill()</code> 的全部输出张量</summary><div class="details-body"><p><strong>场景</strong>：<code>block_size = 256</code>，本步 Prefill 批次包含两条序列：</p>
+<ul>
+<li><strong>Seq A</strong>：总长 600 token，前 2 块命中前缀缓存（<code>num_cached_tokens = 512</code>，<code>num_scheduled_tokens = 88</code>），<code>block_table = [4, 9, 12]</code>。</li>
+<li><strong>Seq B</strong>：总长 300 token，未命中缓存（<code>num_cached_tokens = 0</code>，<code>num_scheduled_tokens = 300</code>），<code>block_table = [15, 20]</code>。</li>
+</ul>
+<p>请写出 <code>prepare_prefill()</code> 产出的 <code>cu_seqlens_q</code>、<code>cu_seqlens_k</code>、<code>max_seqlen_q</code>、<code>max_seqlen_k</code>、<code>len(input_ids)</code>、<code>slot_mapping</code> 区间以及 <code>block_tables</code> 矩阵内容。</p>
+<p><strong>解答</strong>：</p>
+<ul>
+<li><strong>Seq A</strong>：<code>start = 512</code>, <code>seqlen_q = 88</code>, <code>end = 600</code>, <code>seqlen_k = 600</code>。<code>start_block = 512 // 256 = 2</code>, <code>end_block = (600 + 255) // 256 = 3</code>。仅处理 <code>i = 2</code>（物理块 <code>12</code>）：<code>slot_start = 12 * 256 + 0 = 3072</code>，<code>slot_end = 12 * 256 + (600 - 512) = 3160</code>（共 88 个槽位，跳过块 <code>4</code> 和块 <code>9</code>！）。</li>
+<li><strong>Seq B</strong>：<code>start = 0</code>, <code>seqlen_q = 300</code>, <code>end = 300</code>, <code>seqlen_k = 300</code>。<code>start_block = 0</code>, <code>end_block = 2</code>。
+<ul>
+<li><code>i = 0</code>（物理块 <code>15</code>）：<code>[3840, 4096)</code>（256 个槽位）；</li>
+<li><code>i = 1</code>（物理块 <code>20</code>）：<code>[5120, 5164)</code>（44 个槽位）。</li>
+</ul>
+</li>
+<li><strong>汇总元数据</strong>：
+<ul>
+<li><code>cu_seqlens_q = [0, 88, 388]</code>，<code>max_seqlen_q = 300</code>，<code>len(input_ids) = len(slot_mapping) = 388</code>；</li>
+<li><code>cu_seqlens_k = [0, 600, 900]</code>，<code>max_seqlen_k = 600</code>；</li>
+<li>因为 <code>cu_seqlens_k[-1] (900) &gt; cu_seqlens_q[-1] (388)</code>，触发 <code>prepare_block_tables(seqs)</code>，最大页表宽为 3，产出：</li>
+</ul>
+</li>
+</ul>
+<p>\[\text{block\_tables} = \begin{bmatrix} 4 & 9 & 12 \\ 15 & 20 & -1 \end{bmatrix}\]</p>
+</div></details>
+<details class="problem-details"><summary>思考题 3：如果删掉 <code>ModelRunner.__init__</code> 第 38 行 <code>torch.set_default_device(&quot;cpu&quot;)</code> 会报什么错？</summary><div class="details-body"><p><strong>解析</strong>：第 30 行为了直接在 GPU 上实例化权重、KV 缓存与 CUDA Graph 静态缓冲，将进程全局默认设备切成了 <code>&quot;cuda&quot;</code>。如果初始化结束时不切回 <code>&quot;cpu&quot;</code>，首次调用 <code>prepare_prefill()</code> 第 164 行：</p>
+<pre><code class="hljs language-python">input_ids = torch.tensor(input_ids, dtype=torch.int64, pin_memory=<span class="hljs-literal">True</span>).cuda(non_blocking=<span class="hljs-literal">True</span>)
+</code></pre>
+<p>时，<code>torch.tensor(...)</code> 会在当前默认设备 <code>&quot;cuda&quot;</code> 上构造张量，而同时又传入了 <code>pin_memory=True</code>（锁页内存仅适用于 CPU 主机张量），PyTorch 会立即抛出 <code>RuntimeError: cannot pin 'torch.cuda.LongTensor' only dense CPU tensors can be pinned</code>。同样，第 39 行恢复 <code>default_dtype</code> 也避免了后续隐式创建的浮点张量被锁定为低精度 <code>bfloat16</code>。</p>
+</div></details>
+<details class="problem-details"><summary>思考题 4：为什么 vLLM V1 的 <code>ShmTensorArena</code> 在释放槽位时既需要 <code>weakref.finalize</code> 又需要 CUDA Event？</summary><div class="details-body"><p><strong>解析</strong>：两者各自封堵了一个不同的并发重用窗口：</p>
+<ol>
+<li><strong>为什么不能在 <code>dequeue()</code> 返回后立即释放槽位？</strong> 多模态或 <code>prompt_embeds</code> 场景下，在 Chunked Prefill 期间同一个 CPU 张量会被 Worker 跨多个推理步持续引用；若按固定步数释放，写端会提前覆写仍在读取的槽位。用 <code>weakref.finalize</code> 挂载到该槽位底层 NumPy 数组上，只有当所有引用该存储的 <code>Tensor</code>、切片视图与 <code>Parameter</code> 全部销毁时，才将其标记为待回收。</li>
+<li><strong>为什么光靠 Python 对象析构（<code>weakref.finalize</code>）还不够？</strong> 在 <code>cudaHostRegister</code> 锁页路径下，Worker 发起的是真正的异步 DMA <code>cudaMemcpyAsync</code>，CPU 函数返回并释放 Python <code>Tensor</code> 引用时，PCIe 上的 DMA 搬运可能尚未结束！因此 <code>flush_releases</code> 在计算流上记录 CUDA Event，并通过非阻塞的 <code>event.query()</code> 确认 GPU 端拷贝彻底完成后，才置位该读者的 <code>done</code> 标志，彻底消除写端覆盖在途 DMA 数据的竞态。</li>
+</ol>
+</div></details>
+<div class="takeaway"><p><strong>本章核心收获</strong>：<code>ModelRunner</code> 用 257 行代码打通了控制面到 GPU 执行面的最后一公里——用 <code>SharedMemory</code> + <code>Event</code> + <code>dist.barrier()</code> 实现极简零依赖的多卡广播；用 <code>warmup_model()</code> 实测激活峰值配合 <code>total * u - used - peak + current</code> 避免重复扣减常驻显存；用 1D Ragged <code>cu_seqlens_q</code> / <code>cu_seqlens_k</code> 与锁页异步 H2D 把 Prefix Cache 与变长批无缝喂给底层内核。下一章 <a href="../attention-triton-kv/">Part 5：注意力内核与 Triton KV 写入</a> 将直击 <code>store_kvcache_kernel</code> 与 FlashAttention 是如何消费这份 <code>Context</code> 的。</p>
+</div>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <a class="pager-card pager-prev" href="../scheduler-batching/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 3：Continuous Batching 调度</span></a>
+    <a class="pager-card pager-next" href="../attention-triton-kv/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 5：Attention 与 Triton KV</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-进程拓扑初始化顺序与默认上下文陷阱">Step 1 进程拓扑、初始化顺序与默认上下文陷阱</a></li><li class="toc-h2"><a href="#step-2-多进程-sharedmemory-ipc-与双边同步协议">Step 2 多进程 SharedMemory IPC 与双边同步协议</a></li><li class="toc-h3"><a href="#帧格式与三道防竞态屏障">帧格式与三道防竞态屏障</a></li><li class="toc-h2"><a href="#step-3-显存峰值探测warmupmodel与-kv-cache-精确分配">Step 3 显存峰值探测（warmup_model）与 KV Cache 精确分配</a></li><li class="toc-h3"><a href="#31-warmupmodel构造最坏情况的-prefill-压力测试">3.1 warmup_model()：构造最坏情况的 Prefill 压力测试</a></li><li class="toc-h3"><a href="#32-allocatekvcache显存余额公式的严格推导">3.2 allocate_kv_cache()：显存余额公式的严格推导</a></li><li class="toc-h2"><a href="#step-4-批张量打包prepareprefillpreparedecode-与异步-h2d">Step 4 批张量打包：prepare_prefill、prepare_decode 与异步 H2D</a></li><li class="toc-h3"><a href="#41-为什么采用-1d-ragged-展平而非-2d-padding">4.1 为什么采用 1D Ragged 展平而非 2D Padding？</a></li><li class="toc-h3"><a href="#42-逐行解剖-prepareprefill支持-prefix-cache-与-chunked-prefill">4.2 逐行解剖 prepare_prefill()（支持 Prefix Cache 与 Chunked Prefill）</a></li><li class="toc-h3"><a href="#43-preparedecode-与-preparesample">4.3 prepare_decode() 与 prepare_sample()</a></li><li class="toc-h2"><a href="#step-5-执行闭环runmodel-与-run">Step 5 执行闭环：run_model() 与 run()</a></li><li class="toc-h2"><a href="#step-6-vllm-v1-生产级延伸持久化-batch-状态与零拷贝-tensor-arena">Step 6 vLLM V1 生产级延伸：持久化 Batch 状态与零拷贝 Tensor Arena</a></li><li class="toc-h3"><a href="#61-瓶颈一每步重传与重建全量状态-持久化状态表-增量-diff">6.1 瓶颈一：每步重传与重建全量状态 → 持久化状态表 + 增量 Diff</a></li><li class="toc-h3"><a href="#62-瓶颈二单槽-1-mib-in-band-pickle-messagequeue-与-shmtensorarena">6.2 瓶颈二：单槽 1 MiB In-Band Pickle → MessageQueue 与 ShmTensorArena</a></li><li class="toc-h2"><a href="#工程自测与源码思考题">工程自测与源码思考题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

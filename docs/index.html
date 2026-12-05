@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nano-vLLM 源码精读与 vLLM V1 进阶指南 | Nano-vLLM 交互精学指南</title>
+  <meta name="description" content="用 1,200 行极简代码吃透现代 LLM 推理引擎，并逐层对接生产级 vLLM V1 源码" />
+  <link rel="stylesheet" href="./assets/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('nanovllm-theme');
+        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+    window.MathJax = {
+      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+</head>
+<body class="edition-guide">
+  <div class="progress-bar" id="progressBar"></div>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
+      <a class="brand" href="./index.html">
+        <span class="brand-badge">精学版</span>
+        <span class="brand-title">Nano-vLLM → vLLM V1</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+<a class="nav-link active" href="./index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
+<a class="nav-link" href="./sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
+<div class="sidebar-group-title">显存与调度核心</div>
+<a class="nav-link" href="./block-manager-prefix-cache/"><span class="nav-part">P2</span><span>BlockManager 与前缀缓存</span></a>
+<a class="nav-link" href="./scheduler-batching/"><span class="nav-part">P3</span><span>Continuous Batching 调度</span></a>
+<div class="sidebar-group-title">执行器与算子内核</div>
+<a class="nav-link" href="./model-runner-ipc/"><span class="nav-part">P4</span><span>ModelRunner 与共享内存 IPC</span></a>
+<a class="nav-link" href="./attention-triton-kv/"><span class="nav-part">P5</span><span>Attention 与 Triton KV</span></a>
+<a class="nav-link" href="./cuda-graph-capture/"><span class="nav-part">P6</span><span>CUDA Graph 捕获与回放</span></a>
+<div class="sidebar-group-title">模型层与生产演进</div>
+<a class="nav-link" href="./tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
+<a class="nav-link" href="./vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
+<a class="nav-link" href="./benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
+    </aside>
+    <main class="main-content">
+      <article class="chapter-article">
+        <header class="chapter-header">
+          <div class="chapter-meta-row">
+            <span class="chapter-part">Part 0</span>
+            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
+          </div>
+          <h1>Nano-vLLM 源码精读与 vLLM V1 进阶指南</h1>
+          <p class="chapter-subtitle">用 1,200 行极简代码吃透现代 LLM 推理引擎，并逐层对接生产级 vLLM V1 源码</p>
+        </header>
+        <div class="chapter-body"><p>现代大语言模型推理引擎（如 vLLM V1、SGLang、TensorRT-LLM）动辄数十万行工程代码，初学者很容易迷失在分布式 RPC、多模态流水线与后端适配层中，难以看清推理加速的第一性原理。<strong>Nano-vLLM</strong>（<a href="https://github.com/GeeeekExplorer/nano-vllm">GeeeekExplorer/nano-vllm</a>）将现代 LLM 推理引擎的核心骨架完整提炼到了极简规模：核心包 <code>nanovllm/</code> 仅 <strong>19 个 Python 文件、1,385 行代码</strong>（计入根目录 <code>example.py</code> 与 <code>bench.py</code> 全仓共 <strong>21 个 <code>.py</code> 文件、1,450 行</strong>），却完整实现了 <strong>Continuous Batching、PagedAttention、自动前缀缓存（Prefix Caching）、Triton KV 写入内核、CUDA Graph 静态图回放、<code>torch.compile</code> 算子融合与张量并行（TP）</strong>，并在单卡离线吞吐基准上达到与生产级 vLLM 相当甚至略胜一筹的实测表现。</p>
+<p>本交互式指南以 <strong>“第一性原理 → Nano-vLLM 逐行源码 → vLLM V1 生产级源码演进”</strong> 为主线，带你先在 1,400 行可读代码中彻底打通控制面、显存池、执行器、注意力内核与并行算子，再逐模块映射到 <code>vllm/v1/</code> 真实生产实现。</p>
+<div class="guide-hero-grid">
+<div class="guide-card"><div class="guide-card-title">1,385 行核心源码全景</div>
+<p>覆盖 <code>nanovllm/</code> 全部 19 个模块与 2 个入口脚本，每一行调度逻辑、张量形状、Triton 内核与 TP 权重分片均有源码级拆解。</p>
+</div>
+<div class="guide-card"><div class="guide-card-title">1,434.13 tok/s 实测吞吐</div>
+<p>RTX 4070 Laptop（8GB）运行 Qwen3-0.6B、256 并发请求（输出 133,966 tokens），实测耗时 <strong>93.41s</strong>，对比 vLLM（98.37s / 1,361.84 tok/s）。</p>
+</div>
+<div class="guide-card"><div class="guide-card-title">完整优化栈无阉割</div>
+<p>Prefix Caching（链式 <code>xxhash</code>）、PagedAttention、FlashAttention Varlen/KV-Cache、CUDA Graph 内存池复用、SharedMemory TP 协同一个不落。</p>
+</div>
+<div class="guide-card"><div class="guide-card-title">直通 vLLM V1 生产架构</div>
+<p>每一章均对照 <code>vllm/v1/</code> 真实源码：<code>EngineCore</code>、<code>BlockPool</code>、统一 Token 预算 <code>Scheduler</code>、<code>AsyncScheduler</code>、<code>GPUModelRunner</code> 与 <code>CudaGraphManager</code>。</p>
+</div>
+</div>
+<div class="interactive-widget" data-widget="nv-roadmap"></div>
+<h2 id="step-1-为什么-1385-行代码能追平生产级-vllm"><span class="step-badge">Step 1</span> 为什么 1,385 行代码能追平生产级 vLLM？</h2>
+<p>在朴素的 PyTorch <code>model.generate()</code> 实现中，GPU 算力与显存带宽通常被四类系统瓶颈严重浪费：</p>
+<ol>
+<li><strong>静态批处理空泡（Static Batching Bubble）</strong>：同批次内所有请求必须等待最长序列完成才能释放显存槽位，早结束的请求持续占用 HBM 与计算资源。</li>
+<li><strong>连续 KV Cache 显存碎片</strong>：按 <code>max_model_len</code> 预分配连续显存会导致严重的内部碎片，限制最大并发批大小（Batch Size），进而压低 Decode 阶段的算术强度（Arithmetic Intensity）。</li>
+<li><strong>重复前缀冗余计算</strong>：多轮对话与共享 System Prompt 反复对完全相同的 token 前缀执行 Prefill，浪费矩阵乘（GEMM）算力。</li>
+<li><strong>Decode 阶段的 CPU 发射瓶颈（Kernel Launch Overhead）</strong>：Decode 每步每条请求仅计算 1 个新 token，单次矩阵向量乘（GEMV）在 GPU 上仅耗时数微秒，若由 Python 逐算子提交 CUDA Kernel，CPU 侧调度与发射耗时将直接主导端到端延迟。</li>
+</ol>
+<p>Nano-vLLM 精准切除了生产框架中面向多模态、LoRA、在线 HTTP 网关与异构硬件的适配层，<strong>完整保留了击穿上述四大瓶颈的 6 项核心机制</strong>。<code>upstream/README.md</code> 与 <code>upstream/bench.py</code> 记录了在 <strong>RTX 4070 Laptop (8GB) + Qwen3-0.6B</strong> 上的实测基准（256 条请求，输入长度均匀随机采样自 $[100, 1024]$，输出长度随机采样自 $[100, 1024]$，开启 <code>ignore_eos=True</code> 以确保两引擎生成完全一致的 133,966 个输出 token）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>推理引擎</th>
+<th>模型与硬件</th>
+<th style="text-align:right">总输出 Tokens</th>
+<th style="text-align:right">总耗时 (s)</th>
+<th style="text-align:right">吞吐量 (tokens/s)</th>
+<th style="text-align:right">相对变化</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>vLLM</strong></td>
+<td>Qwen3-0.6B / RTX 4070 Laptop 8GB</td>
+<td style="text-align:right">133,966</td>
+<td style="text-align:right">98.37</td>
+<td style="text-align:right">1,361.84</td>
+<td style="text-align:right">基准</td>
+</tr>
+<tr>
+<td><strong>Nano-vLLM</strong></td>
+<td>Qwen3-0.6B / RTX 4070 Laptop 8GB</td>
+<td style="text-align:right">133,966</td>
+<td style="text-align:right"><strong>93.41</strong></td>
+<td style="text-align:right"><strong>1,434.13</strong></td>
+<td style="text-align:right"><strong>+5.31%</strong></td>
+</tr>
+</tbody>
+</table></div>
+<div class="formula-card"><p><strong>系统吞吐模型：为什么极简引擎在单卡离线场景甚至略快？</strong></p>
+<p>将单步迭代（iteration）的墙钟耗时拆解为控制面、进程通信、内核发射与 GPU 计算四部分：</p>
+<p>\[T_{\text{step}} = T_{\text{sched}} + T_{\text{ipc}} + T_{\text{launch}} + T_{\text{gpu}}\]</p>
+<p>对于参数量仅 0.6B 的轻量模型，单步 Decode 的 $T_{\text{gpu}}$ 极短（亚毫秒级）。当双方均开启 <strong>CUDA Graph</strong>（大幅压缩 $T_{\text{launch}}$）并使用相同的 <strong>FlashAttention</strong> 内核（$T_{\text{gpu}}$ 基本持平）时，Nano-vLLM 在 <code>TP=1</code> 下采用单进程同步调用（$T_{\text{ipc}} = 0$）且无 ZMQ 序列化与复杂采样管线开销，使得 $T_{\text{sched}} + T_{\text{ipc}}$ 显著小于多进程常驻的 vLLM，从而在单卡离线吞吐测试中取得了约 <strong>5.3%</strong> 的领先。</p>
+<p>但需明确工程边界：当模型扩大到 70B/405B、进入在线流式服务（Online Serving）或需要支持 Chunked Prefill、结构化输出与异步调度时，vLLM V1 的多进程隔离与异步管线就成为决定尾延迟（TTFT / TPOT P99）的关键——这正是本书第 8 章深入对比的主题。</p>
+</div>
+<h2 id="step-2-端到端数据流全景从-llmgenerate-到下一个-token"><span class="step-badge">Step 2</span> 端到端数据流全景：从 <code>LLM.generate()</code> 到下一个 Token</h2>
+<p>Nano-vLLM 的所有运行期行为都收敛在一个清晰的同步事件循环中。下面这张架构图严格对应 <code>nanovllm/</code> 中的真实类与方法调用链，展示了从用户传入 Prompt 到输出最终文本的完整控制流与数据流：</p>
+<pre><code class="hljs language-text">┌──────────────────────────────────────────────────────────────────────────────┐
+│  用户入口层  nanovllm/llm.py: class LLM(LLMEngine)                           │
+│  outputs = llm.generate(prompts, sampling_params, use_tqdm=True)             │
+└───────────────────────────────────────┬──────────────────────────────────────┘
+                                        │ 1. tokenize (若为 str) → 构造 Sequence
+                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  控制面引擎  nanovllm/engine/llm_engine.py: LLMEngine                        │
+│  while not self.is_finished():                                               │
+│      seqs, is_prefill = self.scheduler.schedule()                            │
+│      token_ids        = self.model_runner.call(&quot;run&quot;, seqs, is_prefill)      │
+│      self.scheduler.postprocess(seqs, token_ids, is_prefill)                 │
+└──────────────────┬───────────────────────────────────┬───────────────────────┘
+                   │ 2. Prefill优先 / Decode抢占       │ 4. Rank 0 主控调用
+                   ▼                                   │    (TP&gt;1 经 SharedMemory
+┌──────────────────────────────────────────┐           │     + mp.Event 广播)
+│  调度器  engine/scheduler.py: Scheduler  │           ▼
+│  waiting deque ──▶ running deque         │  ┌────────────────────────────────┐
+│       │ (can_allocate / can_append)      │  │ 执行器 engine/model_runner.py  │
+│       ▼                                  │  │ ModelRunner.run(seqs, ...)     │
+│  显存池  engine/block_manager.py         │  │  ├─ prepare_prefill / decode   │
+│  BlockManager (256-tok 物理块 + xxhash   │  │  │  (构造 cu_seqlens /         │
+│  链式哈希表 + ref_count 引用计数)        │  │  │   slot_mapping / block_table│
+└──────────────────────────────────────────┘  │  ├─ set_context(...) 全局上下文│
+                                              │  └─ run_model(...)             │
+                   ┌──────────────────────────┘     ├─ Prefill/Eager: 直接前向 │
+                   │ 5. 进入模型前向                └─ Decode+Graph: 回放静态图│
+                   ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  模型与算子层  models/qwen3.py: Qwen3ForCausalLM                             │
+│  VocabParallelEmbedding                                                      │
+│   └─ N × Qwen3DecoderLayer:                                                  │
+│       ├─ RMSNorm (@torch.compile)                                            │
+│       ├─ QKVParallelLinear ──▶ QK-RMSNorm ──▶ RotaryEmbedding (RoPE)         │
+│       ├─ Attention (layers/attention.py):                                    │
+│       │    ├─ Triton store_kvcache_kernel (按 slot_mapping 散列写入 KV 池)   │
+│       │    ├─ Prefill: flash_attn_varlen_func (变长打平，免 Padding)         │
+│       │    └─ Decode : flash_attn_with_kvcache (查 block_tables 页表读取)    │
+│       ├─ RowParallelLinear (TP&gt;1 执行 dist.all_reduce)                       │
+│       └─ MergedColumnParallelLinear ──▶ SiluAndMul ──▶ RowParallelLinear     │
+│   └─ ParallelLMHead (仅对每序列最后一个 token 计算 logits，减少显存峰值)      │
+└───────────────────────────────────────┬──────────────────────────────────────┘
+                                        │ 6. 仅 Rank 0 执行采样
+                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  采样与回写  layers/sampler.py: Sampler (Gumbel-Max: logits/T + Exp(1) 噪声) │
+│  ──▶ 返回 token_ids ──▶ Scheduler.postprocess() 追加 token、检测 EOS/max_tok │
+│  ──▶ 已完成序列释放 BlockManager 引用计数 ──▶ LLMEngine 解码并返回结果       │
+└──────────────────────────────────────────────────────────────────────────────┘
+</code></pre>
+<div class="intuition-box"><p><strong>架构设计的关键收敛点</strong>：请留意图中两条极易被忽略、但对性能至关重要的数据通道：</p>
+<ol>
+<li><strong>隐式全局上下文 <code>utils/context.py</code></strong>：<code>ModelRunner</code> 并不把 <code>cu_seqlens_q</code>、<code>slot_mapping</code>、<code>block_tables</code> 沿着 <code>Qwen3Model -&gt; Qwen3DecoderLayer -&gt; Qwen3Attention -&gt; Attention</code> 逐层作为函数参数透传，而是在前向开始前通过 <code>set_context(...)</code> 写入模块级 <code>_CONTEXT</code>，让深埋在每一层里的 <code>Attention.forward</code> 直接通过 <code>get_context()</code> 读取，前向结束后 <code>reset_context()</code> 清空。这使得模型代码保持与 HuggingFace 几乎一致的极简签名。</li>
+<li><strong>控制面与数据面职责严格隔离</strong>：<code>Scheduler</code> 与 <code>BlockManager</code> <strong>永远只操作整型 <code>block_id</code> 列表与 <code>xxhash</code> 整数</strong>，完全不碰任何 PyTorch GPU Tensor；真正的大块连续显存张量 <code>kv_cache</code> 只在 <code>ModelRunner.allocate_kv_cache()</code> 中按 <code>torch.cuda.mem_get_info()</code> 一次性静态申请，并把各层切片指针直接绑定到每个 <code>Attention</code> 模块的 <code>k_cache</code> / <code>v_cache</code> 属性上。</li>
+</ol>
+</div>
+<h2 id="step-3-全仓库逐文件清单与-vllm-v1-生产模块对照"><span class="step-badge">Step 3</span> 全仓库逐文件清单与 vLLM V1 生产模块对照</h2>
+<p>为了让你在阅读任意一章时都能随时定位“当前代码处于整座引擎的哪一块砖”，下表按<strong>实测行数</strong>完整收录了 Nano-vLLM 仓库中的全部 <strong>21 个 Python 文件</strong>（<code>nanovllm/</code> 核心包 19 个文件共 1,385 行，剔除 2 行导出入口 <code>__init__.py</code> 后为 18 个核心源码文件；加上根目录 <code>example.py</code> 与 <code>bench.py</code> 共计 1,450 行），并标明每个模块在生产级 <strong>vLLM V1</strong> 中的精确对应路径与本书精读章节。</p>
+<h3 id="一入口脚本与全局配置6-个文件-108-行">一、入口脚本与全局配置（6 个文件 · 108 行）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>文件路径</th>
+<th style="text-align:right">行数</th>
+<th>核心类 / 函数与职责</th>
+<th>vLLM V1 生产级对应模块</th>
+<th>精读章节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>example.py</code></td>
+<td style="text-align:right">33</td>
+<td>最小离线推理示例：Chat Template 构造与 <code>LLM.generate()</code> 调用</td>
+<td><code>examples/offline_inference/</code></td>
+<td>本章（Part 0）</td>
+</tr>
+<tr>
+<td><code>bench.py</code></td>
+<td style="text-align:right">32</td>
+<td>吞吐基准测试：256 请求随机长度、<code>ignore_eos=True</code>、预热与计时</td>
+<td><code>benchmarks/benchmark_throughput.py</code></td>
+<td><a href="benchmark-extending/">Part 9: 基准剖析与扩展</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/__init__.py</code></td>
+<td style="text-align:right">2</td>
+<td>包顶层导出 <code>LLM</code> 与 <code>SamplingParams</code></td>
+<td><code>vllm/__init__.py</code></td>
+<td>本章（Part 0）</td>
+</tr>
+<tr>
+<td><code>nanovllm/llm.py</code></td>
+<td style="text-align:right">5</td>
+<td>极简门面 <code>class LLM(LLMEngine): pass</code></td>
+<td><code>vllm/entrypoints/llm.py</code>（<code>LLM</code>）</td>
+<td>本章（Part 0）</td>
+</tr>
+<tr>
+<td><code>nanovllm/config.py</code></td>
+<td style="text-align:right">25</td>
+<td><code>@dataclass Config</code>：批上限、显存利用率、TP 大小、<code>kvcache_block_size</code> 校验</td>
+<td><code>vllm/config.py</code>（<code>VllmConfig</code> 全局配置树）</td>
+<td><a href="sequence-and-engine/">Part 1: Sequence 与引擎</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/sampling_params.py</code></td>
+<td style="text-align:right">11</td>
+<td><code>@dataclass SamplingParams</code>：<code>temperature</code>、<code>max_tokens</code>、<code>ignore_eos</code></td>
+<td><code>vllm/sampling_params.py</code>（支持 Top-p/k、惩罚项等）</td>
+<td><a href="sequence-and-engine/">Part 1: Sequence 与引擎</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="二引擎控制显存池与执行器5-个文件-642-行">二、引擎控制、显存池与执行器（5 个文件 · 642 行）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>文件路径</th>
+<th style="text-align:right">行数</th>
+<th>核心类 / 函数与职责</th>
+<th>vLLM V1 生产级对应模块</th>
+<th>精读章节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nanovllm/engine/sequence.py</code></td>
+<td style="text-align:right">83</td>
+<td><code>SequenceStatus</code>、<code>Sequence</code>：单请求生命周期、分块视图与 <code>pickle</code> 精简序列化</td>
+<td><code>vllm/v1/request.py</code>（<code>Request</code>、<code>RequestStatus</code>）</td>
+<td><a href="sequence-and-engine/">Part 1: Sequence 与引擎</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/engine/llm_engine.py</code></td>
+<td style="text-align:right">90</td>
+<td><code>LLMEngine</code>：TP 子进程拉起、<code>add_request</code>、<code>step</code>、<code>generate</code> 主循环</td>
+<td><code>vllm/v1/engine/llm_engine.py</code>、<code>vllm/v1/engine/core.py</code>（<code>EngineCore</code>）</td>
+<td><a href="sequence-and-engine/">Part 1: Sequence 与引擎</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/engine/block_manager.py</code></td>
+<td style="text-align:right">120</td>
+<td><code>Block</code>、<code>BlockManager</code>：物理块空闲队列、链式 <code>xxhash</code> 自动前缀缓存、引用计数</td>
+<td><code>vllm/v1/core/kv_cache_manager.py</code>（<code>KVCacheManager</code>）、<code>vllm/v1/core/block_pool.py</code>（<code>BlockPool</code>）</td>
+<td><a href="block-manager-prefix-cache/">Part 2: BlockManager 与前缀缓存</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/engine/scheduler.py</code></td>
+<td style="text-align:right">92</td>
+<td><code>Scheduler</code>：Prefill 优先调度、Token/Seq 预算控制、Decode 尾部抢占（Preemption）</td>
+<td><code>vllm/v1/core/sched/scheduler.py</code>（<code>Scheduler</code>）、<code>async_scheduler.py</code>（<code>AsyncScheduler</code>）</td>
+<td><a href="scheduler-batching/">Part 3: Continuous Batching 调度</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/engine/model_runner.py</code></td>
+<td style="text-align:right">257</td>
+<td><code>ModelRunner</code>：SharedMemory IPC、<code>nccl</code> 初始化、显存探测与 KV 池分配、CUDA Graph 捕获与回放</td>
+<td><code>vllm/v1/executor/multiproc_executor.py</code>、<code>vllm/v1/worker/gpu_worker.py</code>、<code>vllm/v1/worker/gpu/model_runner.py</code>、<code>cudagraph_utils.py</code></td>
+<td><a href="model-runner-ipc/">Part 4: ModelRunner 与 IPC</a> &amp; <a href="cuda-graph-capture/">Part 6: CUDA Graph</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="三算子内核模型实现与工具模块10-个文件-700-行">三、算子内核、模型实现与工具模块（10 个文件 · 700 行）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>文件路径</th>
+<th style="text-align:right">行数</th>
+<th>核心类 / 函数与职责</th>
+<th>vLLM V1 生产级对应模块</th>
+<th>精读章节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nanovllm/utils/context.py</code></td>
+<td style="text-align:right">27</td>
+<td><code>Context</code>、<code>get_context</code> / <code>set_context</code> / <code>reset_context</code> 全局前向元数据</td>
+<td><code>vllm/v1/attention/backend.py</code>（<code>CommonAttentionMetadata</code>、<code>AttentionMetadata</code>）</td>
+<td><a href="attention-triton-kv/">Part 5: Attention 与 Triton KV</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/layers/attention.py</code></td>
+<td style="text-align:right">75</td>
+<td><code>store_kvcache_kernel</code>（Triton）、<code>store_kvcache</code>、<code>Attention</code>（FlashAttn Varlen/KV）</td>
+<td><code>vllm/v1/attention/backend.py</code>、<code>vllm/v1/attention/backends/</code>（FA3/FlashInfer）</td>
+<td><a href="attention-triton-kv/">Part 5: Attention 与 Triton KV</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/layers/sampler.py</code></td>
+<td style="text-align:right">12</td>
+<td><code>Sampler</code>：<code>@torch.compile</code> Gumbel-Max 温度采样</td>
+<td><code>vllm/v1/worker/gpu/sample/sampler.py</code>（<code>Sampler</code>）</td>
+<td><a href="attention-triton-kv/">Part 5: Attention 与 Triton KV</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/layers/linear.py</code></td>
+<td style="text-align:right">156</td>
+<td><code>LinearBase</code>、<code>ReplicatedLinear</code>、<code>ColumnParallelLinear</code>、<code>MergedColumnParallelLinear</code>、<code>QKVParallelLinear</code>、<code>RowParallelLinear</code></td>
+<td><code>vllm/model_executor/layers/linear.py</code>（含 FP8/AWQ/GPTQ 量化后端）</td>
+<td><a href="tp-layers-loader/">Part 7: TP 算子层与 Qwen3</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/layers/embed_head.py</code></td>
+<td style="text-align:right">66</td>
+<td><code>VocabParallelEmbedding</code>（词表切分 + AllReduce）、<code>ParallelLMHead</code>（Prefill 末位 gather）</td>
+<td><code>vllm/model_executor/layers/vocab_parallel_embedding.py</code></td>
+<td><a href="tp-layers-loader/">Part 7: TP 算子层与 Qwen3</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/layers/layernorm.py</code></td>
+<td style="text-align:right">50</td>
+<td><code>RMSNorm</code>：<code>@torch.compile</code> 融合残差加法与 RMS 归一化（FP32 累乘保精度）</td>
+<td><code>vllm/model_executor/layers/layernorm.py</code>（CUDA/Triton 融合内核）</td>
+<td><a href="tp-layers-loader/">Part 7: TP 算子层与 Qwen3</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/layers/activation.py</code></td>
+<td style="text-align:right">11</td>
+<td><code>SiluAndMul</code>：<code>@torch.compile</code> SwiGLU 门控激活（<code>chunk(2, -1)</code>）</td>
+<td><code>vllm/model_executor/layers/activation.py</code></td>
+<td><a href="tp-layers-loader/">Part 7: TP 算子层与 Qwen3</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/layers/rotary_embedding.py</code></td>
+<td style="text-align:right">59</td>
+<td><code>apply_rotary_emb</code>、<code>RotaryEmbedding</code>、<code>get_rope</code>（<code>@lru_cache(1)</code> 复用 cos/sin 表）</td>
+<td><code>vllm/model_executor/layers/rotary_embedding/</code></td>
+<td><a href="tp-layers-loader/">Part 7: TP 算子层与 Qwen3</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/models/qwen3.py</code></td>
+<td style="text-align:right">216</td>
+<td><code>Qwen3Attention</code>、<code>Qwen3MLP</code>、<code>Qwen3DecoderLayer</code>、<code>Qwen3Model</code>、<code>Qwen3ForCausalLM</code> + <code>packed_modules_mapping</code></td>
+<td><code>vllm/model_executor/models/qwen3.py</code>（统一 <code>vllm_config</code> 构造）</td>
+<td><a href="tp-layers-loader/">Part 7: TP 算子层与 Qwen3</a></td>
+</tr>
+<tr>
+<td><code>nanovllm/utils/loader.py</code></td>
+<td style="text-align:right">28</td>
+<td><code>default_weight_loader</code>、<code>load_model</code>：读取 <code>*.safetensors</code>，通过 <code>packed_modules_mapping</code> 路由权重分片</td>
+<td><code>vllm/model_executor/model_loader/</code>（Safetensors/Sharded/RunAI Streamer）</td>
+<td><a href="tp-layers-loader/">Part 7: TP 算子层与 Qwen3</a></td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>总计校验</strong>：入口与配置（108 行）+ 引擎与执行器（642 行）+ 算子模型与工具（700 行）= <strong>1,450 行</strong>（21 个 Python 文件）。除去根目录的 <code>example.py</code>（33 行）与 <code>bench.py</code>（32 行），整个可安装推理引擎包 <code>nanovllm/</code> 精确为 <strong>1,385 行</strong>。</p>
+</blockquote>
+<h2 id="step-4-入口源码走读examplepybenchpy-与-5-行-llmpy"><span class="step-badge">Step 4</span> 入口源码走读：<code>example.py</code>、<code>bench.py</code> 与 5 行 <code>llm.py</code></h2>
+<p>理解一个代码库最好的起点，是看清它如何对外暴露 API，以及第一行调用如何触发底层状态机。先看 <code>nanovllm/__init__.py</code> 与 <code>nanovllm/llm.py</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/__init__.py (2 lines)</span>
+<span class="hljs-keyword">from</span> nanovllm.llm <span class="hljs-keyword">import</span> LLM
+<span class="hljs-keyword">from</span> nanovllm.sampling_params <span class="hljs-keyword">import</span> SamplingParams
+</code></pre>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/llm.py (5 lines)</span>
+<span class="hljs-keyword">from</span> nanovllm.engine.llm_engine <span class="hljs-keyword">import</span> LLMEngine
+
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">LLM</span>(<span class="hljs-title class_ inherited__">LLMEngine</span>):
+    <span class="hljs-keyword">pass</span>
+</code></pre>
+<p><code>LLM</code> 类本体甚至只有一句 <code>pass</code>——它直接继承了 <code>LLMEngine</code> 的全部方法。为什么 Nano-vLLM 敢如此精简，而生产级 vLLM 却把 <code>LLM</code>、<code>LLMEngine</code>、<code>AsyncLLM</code>、<code>EngineCore</code> 拆成数千行分层结构？先看完调用侧 <code>example.py</code> 与 <code>bench.py</code> 的真实细节，我们再来做架构级对照。</p>
+<h3 id="1-最小调用流examplepy33-行">1. 最小调用流：<code>example.py</code>（33 行）</h3>
+<pre><code class="hljs language-python"><span class="hljs-comment"># example.py</span>
+<span class="hljs-keyword">import</span> os
+<span class="hljs-keyword">from</span> nanovllm <span class="hljs-keyword">import</span> LLM, SamplingParams
+<span class="hljs-keyword">from</span> transformers <span class="hljs-keyword">import</span> AutoTokenizer
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">main</span>():
+    path = os.path.expanduser(<span class="hljs-string">&quot;~/huggingface/Qwen3-0.6B/&quot;</span>)
+    tokenizer = AutoTokenizer.from_pretrained(path)
+    llm = LLM(path, enforce_eager=<span class="hljs-literal">True</span>, tensor_parallel_size=<span class="hljs-number">1</span>)
+
+    sampling_params = SamplingParams(temperature=<span class="hljs-number">0.6</span>, max_tokens=<span class="hljs-number">256</span>)
+    prompts = [
+        <span class="hljs-string">&quot;introduce yourself&quot;</span>,
+        <span class="hljs-string">&quot;list all prime numbers within 100&quot;</span>,
+    ]
+    prompts = [
+        tokenizer.apply_chat_template(
+            [{<span class="hljs-string">&quot;role&quot;</span>: <span class="hljs-string">&quot;user&quot;</span>, <span class="hljs-string">&quot;content&quot;</span>: prompt}],
+            tokenize=<span class="hljs-literal">False</span>,
+            add_generation_prompt=<span class="hljs-literal">True</span>,
+        )
+        <span class="hljs-keyword">for</span> prompt <span class="hljs-keyword">in</span> prompts
+    ]
+    outputs = llm.generate(prompts, sampling_params)
+
+    <span class="hljs-keyword">for</span> prompt, output <span class="hljs-keyword">in</span> <span class="hljs-built_in">zip</span>(prompts, outputs):
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;\n&quot;</span>)
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Prompt: <span class="hljs-subst">{prompt!r}</span>&quot;</span>)
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Completion: <span class="hljs-subst">{output[<span class="hljs-string">&#x27;text&#x27;</span>]!r}</span>&quot;</span>)
+</code></pre>
+<p>请留意其中 <strong>4 处隐含的工程设计</strong>：</p>
+<ul>
+<li><strong>关键字参数自动路由到 <code>Config</code></strong>：<code>LLM(path, enforce_eager=True, tensor_parallel_size=1)</code> 实际执行 <code>LLMEngine.__init__(self, model, **kwargs)</code>，内部通过 <code>fields(Config)</code> 过滤出合法配置字段构造 <code>Config</code> 实例（见 <code>nanovllm/engine/llm_engine.py:18-20</code>），同时校验 <code>kvcache_block_size % 256 == 0</code> 与 <code>1 &lt;= tensor_parallel_size &lt;= 8</code>。</li>
+<li><strong>为何示例开启 <code>enforce_eager=True</code></strong>：关闭 CUDA Graph 捕获可跳过针对多种 Batch Size 的预热与录图（数秒耗时），让两条短提示词的演示脚本快速冷启动；但在吞吐压测中必须设为 <code>False</code>。</li>
+<li><strong>为何 <code>temperature=0.6</code> 而非 <code>0.0</code></strong>：查看 <code>nanovllm/sampling_params.py:11</code>，<code>SamplingParams.__post_init__</code> 显式断言 <code>assert self.temperature &gt; 1e-10, &quot;greedy sampling is not permitted&quot;</code>。这是因为 <code>Sampler</code> 通过 <code>logits.div_(temperatures)</code> 实现温度缩放，若传入 <code>0</code> 会触发除零产生 <code>NaN/Inf</code>。</li>
+<li><strong>返回值结构与 vLLM 的微小差异</strong>：<code>LLMEngine.generate()</code> 返回 <code>list[dict]</code>（每项包含 <code>&quot;text&quot;</code> 与 <code>&quot;token_ids&quot;</code>，见 <code>llm_engine.py:89</code>），而非 vLLM 的 <code>RequestOutput</code> 对象（<code>output.outputs[0].text</code>）。</li>
+</ul>
+<h3 id="2-吞吐压测的工程严谨性benchpy32-行">2. 吞吐压测的工程严谨性：<code>bench.py</code>（32 行）</h3>
+<pre><code class="hljs language-python"><span class="hljs-comment"># bench.py (核心片段, lines 8-28)</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">main</span>():
+    seed(<span class="hljs-number">0</span>)
+    num_seqs = <span class="hljs-number">256</span>
+    max_input_len = <span class="hljs-number">1024</span>
+    max_ouput_len = <span class="hljs-number">1024</span>
+
+    path = os.path.expanduser(<span class="hljs-string">&quot;~/huggingface/Qwen3-0.6B/&quot;</span>)
+    llm = LLM(path, enforce_eager=<span class="hljs-literal">False</span>, max_model_len=<span class="hljs-number">4096</span>)
+
+    prompt_token_ids = [[randint(<span class="hljs-number">0</span>, <span class="hljs-number">10000</span>) <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(randint(<span class="hljs-number">100</span>, max_input_len))] <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_seqs)]
+    sampling_params = [SamplingParams(temperature=<span class="hljs-number">0.6</span>, ignore_eos=<span class="hljs-literal">True</span>, max_tokens=randint(<span class="hljs-number">100</span>, max_ouput_len)) <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_seqs)]
+    <span class="hljs-comment"># uncomment the following line for vllm</span>
+    <span class="hljs-comment"># prompt_token_ids = [dict(prompt_token_ids=p) for p in prompt_token_ids]</span>
+
+    llm.generate([<span class="hljs-string">&quot;Benchmark: &quot;</span>], SamplingParams())
+    t = time.time()
+    llm.generate(prompt_token_ids, sampling_params, use_tqdm=<span class="hljs-literal">False</span>)
+    t = (time.time() - t)
+    total_tokens = <span class="hljs-built_in">sum</span>(sp.max_tokens <span class="hljs-keyword">for</span> sp <span class="hljs-keyword">in</span> sampling_params)
+    throughput = total_tokens / t
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Total: <span class="hljs-subst">{total_tokens}</span>tok, Time: <span class="hljs-subst">{t:<span class="hljs-number">.2</span>f}</span>s, Throughput: <span class="hljs-subst">{throughput:<span class="hljs-number">.2</span>f}</span>tok/s&quot;</span>)
+</code></pre>
+<p>这段 32 行压测脚本藏着 4 个教科书级的基准测试要点：</p>
+<ol>
+<li><strong><code>enforce_eager=False</code></strong>：激活 <code>ModelRunner.capture_cudagraph()</code>，将 Decode 阶段的小算子序列固化为 CUDA Graph。</li>
+<li><strong>正式计时前的 Warmup 调用（第 22 行）</strong>：<code>llm.generate([&quot;Benchmark: &quot;], SamplingParams())</code> 强制触发 <code>@torch.compile</code>（<code>RMSNorm</code>、<code>SiluAndMul</code>、<code>Sampler</code>）与 Triton <code>store_kvcache_kernel</code> 的 JIT 编译和 CUDA 上下文初始化，防止冷启动编译耗时污染吞吐统计。</li>
+<li><strong>直接传入随机 <code>prompt_token_ids</code> 与 <code>ignore_eos=True</code></strong>：既绕过 Tokenizer CPU 编码差异，也避免了随机 token 序列提前命中 EOS 导致两个引擎生成总长度不一致——确保 <code>total_tokens = sum(sp.max_tokens)</code> 严格等于 <code>133,966</code>。</li>
+<li><strong>第 19-20 行注释揭示的接口差异</strong>：Nano-vLLM 的 <code>LLMEngine.add_request</code> 原生接受 <code>str | list[int]</code>，因此可以直接把 <code>list[list[int]]</code> 传给 <code>llm.generate()</code>；而切换到 vLLM 对比时，需要包装为 <code>dict(prompt_token_ids=p)</code>。</li>
+</ol>
+<h3 id="3-主循环入口速览llmenginestep-与-generate">3. 主循环入口速览：<code>LLMEngine.step()</code> 与 <code>generate()</code></h3>
+<p><code>LLM</code> 直接复用 <code>LLMEngine</code> 的调度-执行主循环（<code>nanovllm/engine/llm_engine.py:49-90</code>），仅用 40 行就把批量提交、吞吐实时统计与结果重排串联起来：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># nanovllm/engine/llm_engine.py (lines 49-55 &amp; 73-90)</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">step</span>(<span class="hljs-params">self</span>):
+    seqs, is_prefill = <span class="hljs-variable language_">self</span>.scheduler.schedule()
+    num_tokens = <span class="hljs-built_in">sum</span>(seq.num_scheduled_tokens <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs) <span class="hljs-keyword">if</span> is_prefill <span class="hljs-keyword">else</span> -<span class="hljs-built_in">len</span>(seqs)
+    token_ids = <span class="hljs-variable language_">self</span>.model_runner.call(<span class="hljs-string">&quot;run&quot;</span>, seqs, is_prefill)
+    <span class="hljs-variable language_">self</span>.scheduler.postprocess(seqs, token_ids, is_prefill)
+    outputs = [(seq.seq_id, seq.completion_token_ids) <span class="hljs-keyword">for</span> seq <span class="hljs-keyword">in</span> seqs <span class="hljs-keyword">if</span> seq.is_finished]
+    <span class="hljs-keyword">return</span> outputs, num_tokens
+</code></pre>
+<p>注意三个精炼的工程细节：</p>
+<ul>
+<li><strong>符号位复用区分阶段</strong>：<code>num_tokens</code> 用正值表示本步 Prefill 实际计算的未命中前缀 token 总数（<code>seq.num_scheduled_tokens</code>），用负值 <code>-len(seqs)</code> 表示 Decode 阶段并发生成的 token 数；外层 <code>generate()</code> 仅凭 <code>if num_tokens &gt; 0:</code> 即可分别刷新进度条上的 <code>Prefill tok/s</code> 与 <code>Decode tok/s</code>。</li>
+<li><strong>乱序完成、按 <code>seq_id</code> 有序返回</strong>：Continuous Batching 下短请求会早于长请求完成，因此 <code>generate()</code> 先以 <code>outputs[seq_id] = token_ids</code> 暂存，循环结束后通过 <code>[outputs[seq_id] for seq_id in sorted(outputs.keys())]</code> 恢复与输入 <code>prompts</code> 严格对齐的顺序再做 Detokenize。</li>
+<li><strong>确定性资源回收</strong>：<code>LLMEngine.__init__</code> 注册了 <code>atexit.register(self.exit)</code>，进程退出时向所有 TP 子进程广播 <code>&quot;exit&quot;</code> 信号并 <code>join()</code>，防止共享内存段（<code>SharedMemory</code>）与 NCCL 进程组泄漏。</li>
+</ul>
+<h3 id="4-vllm-v1-生产级延伸对比为什么生产引擎绝不能只有-5-行-llm">4. vLLM V1 生产级延伸对比：为什么生产引擎绝不能只有 5 行 <code>LLM</code>？</h3>
+<p>在 <code>upstream-vllm/docs/design/arch_overview.md</code> 中，vLLM V1 将 Nano-vLLM 塞在单进程 <code>LLMEngine</code> 里的功能彻底拆解为<strong>四类松耦合进程</strong>，并围绕全局 <code>VllmConfig</code> 建立了统一的类层次体系：</p>
+<div class="compare-grid">
+<div class="compare-card"><p><strong>Nano-vLLM 极简进程与入口架构</strong></p>
+<ul>
+<li><strong>入口门面</strong>：<code>class LLM(LLMEngine): pass</code>，仅支持同步离线批处理（Offline Batch Inference），无 HTTP/流式异步 API。</li>
+<li><strong>进程拓扑</strong>：主进程同时承担 Tokenization、<code>Scheduler</code>、<code>BlockManager</code> 与 <strong>Rank 0 <code>ModelRunner</code></strong>；当 <code>TP &gt; 1</code> 时通过 <code>mp.get_context(&quot;spawn&quot;)</code> 拉起 <code>TP - 1</code> 个子进程运行 Rank $1\dots \text{TP}-1$ 的 <code>ModelRunner</code>。</li>
+<li><strong>进程总数</strong>：严格等于 $\text{TP}$（单卡即 1 进程，4 卡即 4 进程）。</li>
+<li><strong>配置传递</strong>：扁平的 10 字段 <code>Config</code> dataclass；仅支持单个硬编码模型类 <code>Qwen3ForCausalLM</code>。</li>
+</ul>
+</div>
+<div class="compare-card"><p><strong>vLLM V1 生产级多进程架构（<code>arch_overview.md</code>）</strong></p>
+<ul>
+<li><strong>入口双轨</strong>：离线通过 <code>vllm/entrypoints/llm.py</code>（<code>LLM</code>）+ <code>vllm/v1/engine/llm_engine.py</code>（<code>LLMEngine</code>）；在线服务通过 <code>vllm serve</code> 与 <code>vllm/v1/engine/async_llm.py</code>（<code>AsyncLLM</code>）。</li>
+<li><strong>四类独立进程</strong>：
+<ol>
+<li><strong>API Server</strong>（$A$ 个，默认等于 $\text{DP}$）：处理 HTTP、Tokenization 与多线程多模态加载（<code>VLLM_MEDIA_LOADING_THREAD_COUNT</code>），通过 ZMQ 与所有 EngineCore 多对多互联。</li>
+<li><strong>Engine Core</strong>（$\text{DP}$ 个，<code>vllm/v1/engine/core.py</code> 的 <code>EngineCore</code> / <code>EngineCoreProc</code>）：运行独立忙循环，专职 <code>Scheduler</code>（无分离 Prefill/Decode 的统一 Token 预算调度）与 <code>KVCacheManager</code>；外部经 <code>core_client.py</code> 的 <code>InprocClient</code> / <code>SyncMPClient</code> / <code>AsyncMPClient</code> 交互。</li>
+<li><strong>GPU Worker</strong>（$N = \text{DP} \times \text{PP} \times \text{TP}$ 个，<code>multiproc_executor.py</code> + <code>gpu_worker.py</code>）：每张 GPU 独占一进程，内置 <code>GPUModelRunner</code> 管理权重、显存与 CUDA Graph。</li>
+<li><strong>DP Coordinator</strong>（仅 $\text{DP} > 1$ 时 1 个，<code>coordinator.py</code>）：负责跨 DP 负载均衡与 MoE 同步前向。</li>
+</ol>
+</li>
+<li><strong>进程总数公式</strong>：$\text{Total} = A + \text{DP} + N + \mathbb{I}[\text{DP} > 1]$（如 <code>vllm serve -tp=4</code> 共 <strong>6 进程</strong>；<code>vllm serve -tp=2 -dp=4</code> 共 <strong>17 进程</strong>）。</li>
+</ul>
+</div>
+</div>
+<p>此外，<code>arch_overview.md</code> 强调了 vLLM 生产级类层次的<strong>三项核心设计原则</strong>，它们直接回答了“当支持 50+ 模型家族和 405B 超大模型时，Nano-vLLM 的哪些简化会遇到天花板”：</p>
+<ol>
+<li><strong>单一全局状态树 <code>VllmConfig</code></strong>：所有层级组件（Engine、Worker、ModelRunner、Model）统一接收同一个 <code>VllmConfig</code> 对象，新增底层优化配置项无需改动中间层构造函数签名。</li>
+<li><strong>统一模型构造函数签名</strong>：所有模型强制使用关键字参数 <code>def __init__(self, *, vllm_config: VllmConfig, prefix: str = &quot;&quot;)</code>，使 <code>GPUModelRunner</code> 无需针对不同架构编写特判逻辑，同时便于将 Vision Encoder 与 Language Model 组合成多模态模型。</li>
+<li><strong>初始化期即分片与量化（Sharding &amp; Quantization at Initialization）</strong>：以 405B 模型（FP16 权重约 810 GB）部署在 16 张 80 GB H100 为例，单卡理想仅需承载 ~50 GB；如果先完整实例化再切分，每张卡都会立即 OOM。Nano-vLLM 在这一点上与 vLLM 保持了一致的设计哲学——它的 <code>ColumnParallelLinear</code>、<code>RowParallelLinear</code> 等层在 <code>__init__</code> 时就已经按 <code>tp_size</code> 仅申请本卡分片张量，并在 <code>load_model</code> 时按 <code>weight_loader</code> 切片拷入。</li>
+</ol>
+<h2 id="step-5-推荐阅读路线与开篇自检"><span class="step-badge">Step 5</span> 推荐阅读路线与开篇自检</h2>
+<p>本书后续 9 章按照<strong>自顶向下（控制面 → 显存池 → 调度器 → 执行器 → GPU 内核 → 并行算子 → 生产演进）</strong>的顺序编排，你可以按目标选择对应路线：</p>
+<ul>
+<li><strong>完整源码通关路线（推荐）</strong>：依次阅读 <a href="sequence-and-engine/">Part 1: Sequence 与引擎</a> → <a href="block-manager-prefix-cache/">Part 2: BlockManager 与前缀缓存</a> → <a href="scheduler-batching/">Part 3: Continuous Batching 调度</a> → <a href="model-runner-ipc/">Part 4: ModelRunner 与 IPC</a> → <a href="attention-triton-kv/">Part 5: Attention 与 Triton KV</a> → <a href="cuda-graph-capture/">Part 6: CUDA Graph 捕获与回放</a> → <a href="tp-layers-loader/">Part 7: TP 算子层与 Qwen3</a> → <a href="vllm-v1-production/">Part 8: 跃迁至 vLLM V1</a> → <a href="benchmark-extending/">Part 9: 基准剖析与扩展蓝图</a>。</li>
+<li><strong>聚焦调度与显存系统</strong>：精读 <a href="block-manager-prefix-cache/">Part 2</a> + <a href="scheduler-batching/">Part 3</a> + <a href="vllm-v1-production/">Part 8</a>，吃透 PagedAttention、链式前缀缓存、抢占恢复与 vLLM V1 统一 Chunked Prefill / Async Scheduler。</li>
+<li><strong>聚焦 GPU 执行与内核优化</strong>：精读 <a href="model-runner-ipc/">Part 4</a> + <a href="attention-triton-kv/">Part 5</a> + <a href="cuda-graph-capture/">Part 6</a> + <a href="tp-layers-loader/">Part 7</a>，打通显存探测公式、Triton KV 散列写、FlashAttention、CUDA Graph 内存池复用与张量并行 AllReduce 通信。</li>
+</ul>
+<details class="problem-details"><summary>思考题 1：观察 <code>bench.py</code> 中的三项配置（<code>enforce_eager=False</code>、第 22 行预热调用、<code>ignore_eos=True</code>），如果分别移除它们，测试结果会失真在哪里？</summary><div class="details-body"><ol>
+<li><strong>移除 <code>enforce_eager=False</code>（改为 <code>True</code>）</strong>：关闭 CUDA Graph 后，Qwen3-0.6B 在 Decode 阶段每生成一个 token 都要由 Python 逐层发射上百个极小的 CUDA Kernel，CPU 侧 kernel-launch 延迟将成为主导瓶颈，吞吐量会断崖式下跌。</li>
+<li><strong>移除第 22 行 <code>llm.generate([&quot;Benchmark: &quot;], SamplingParams())</code></strong>：计时区间将混入首次执行 <code>@torch.compile</code>（Inductor 编译 <code>RMSNorm</code>、<code>SiluAndMul</code>、<code>Sampler</code>）与 Triton 编译 <code>store_kvcache_kernel</code> 的一次性冷启动开销，严重拉低短压测测得的稳态吞吐。</li>
+<li><strong>移除 <code>ignore_eos=True</code></strong>：由于压测输入是随机整数序列，模型极可能在生成少量 token 后提前采样出 EOS，且两个引擎因随机数实现差异提前终止的步数不同，导致总生成 token 数不一致，同时让 <code>sum(sp.max_tokens)</code> 计算出的分子虚高，吞吐对比失去公平性。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>思考题 2：在 4 卡机器上部署单副本 TP=4 服务时，Nano-vLLM 启动几个进程？vLLM V1 的 <code>vllm serve -tp=4</code> 启动几个进程？vLLM V1 为什么要额外拆分出 API Server 与 EngineCore 进程？</summary><div class="details-body"><ul>
+<li><strong>Nano-vLLM</strong>：共 <strong>4 个进程</strong>。主进程同时负责分词、调度、显存块管理与 Rank 0 模型推理；额外 <code>spawn</code> 出 3 个子进程运行 Rank 1、2、3 的 <code>ModelRunner</code>。</li>
+<li><strong>vLLM V1（<code>vllm serve -tp=4</code>）</strong>：按 <code>arch_overview.md</code> 的公式 $\text{Total} = A + \text{DP} + N + \mathbb{I}[\text{DP} > 1]$，其中 $A=1$（API Server）、$\text{DP}=1$（EngineCore）、$N=1 \times 1 \times 4=4$（GPU Worker），共 <strong>6 个进程</strong>。</li>
+<li><strong>拆分原因</strong>：在线服务场景下，HTTP 解析、Tokenizer 编码解码、多模态图片/视频预处理以及 SSE 流式输出都是 CPU 密集型任务。若与调度器和 GPU 发射混在同一 Python 进程中，GIL 争用与 CPU 抖动会直接拖慢 <code>EngineCore</code> 的调度忙循环，在 GPU 计算间隙制造大量空泡（GPU Bubble）。将 API Server 剥离为独立进程并通过 ZMQ 异步通信，才能让 <code>EngineCore</code> 持续以最低延迟向 GPU Worker 喂送批次。</li>
+</ul>
+</div></details>
+<div class="takeaway"><p><strong>Part 0 核心收获</strong>：Nano-vLLM 用 <strong>1,385 行核心代码（全仓 21 文件 1,450 行）</strong> 构建了一个零删减核心算法的现代 LLM 推理引擎。记住全链路的主干节奏——<strong><code>LLMEngine.step()</code> 驱动 <code>Scheduler</code> 与 <code>BlockManager</code> 决定“算什么与存哪里”，<code>ModelRunner</code> 通过 <code>set_context</code> + CUDA Graph 驱动 <code>Qwen3ForCausalLM</code> 与 Triton/FlashAttention 完成 GPU 计算，最后 <code>Sampler</code> 产出新 token 回写状态</strong>。接下来，我们正式进入 <a href="sequence-and-engine/">Part 1: Sequence、Config 与 LLMEngine</a>，从第一行控制面代码开始逐行精读。</p>
+</div>
+</div>
+        
+        <nav class="chapter-pager" aria-label="章节导航">
+    <div></div>
+    <a class="pager-card pager-next" href="./sequence-and-engine/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 1：Sequence 与 LLMEngine</span></a>
+  </nav>
+        <footer class="site-footer">
+          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
+        </footer>
+      </article>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-为什么-1385-行代码能追平生产级-vllm">Step 1 为什么 1,385 行代码能追平生产级 vLLM？</a></li><li class="toc-h2"><a href="#step-2-端到端数据流全景从-llmgenerate-到下一个-token">Step 2 端到端数据流全景：从 LLM.generate() 到下一个 Token</a></li><li class="toc-h2"><a href="#step-3-全仓库逐文件清单与-vllm-v1-生产模块对照">Step 3 全仓库逐文件清单与 vLLM V1 生产模块对照</a></li><li class="toc-h3"><a href="#一入口脚本与全局配置6-个文件-108-行">一、入口脚本与全局配置（6 个文件 · 108 行）</a></li><li class="toc-h3"><a href="#二引擎控制显存池与执行器5-个文件-642-行">二、引擎控制、显存池与执行器（5 个文件 · 642 行）</a></li><li class="toc-h3"><a href="#三算子内核模型实现与工具模块10-个文件-700-行">三、算子内核、模型实现与工具模块（10 个文件 · 700 行）</a></li><li class="toc-h2"><a href="#step-4-入口源码走读examplepybenchpy-与-5-行-llmpy">Step 4 入口源码走读：example.py、bench.py 与 5 行 llm.py</a></li><li class="toc-h3"><a href="#1-最小调用流examplepy33-行">1. 最小调用流：example.py（33 行）</a></li><li class="toc-h3"><a href="#2-吞吐压测的工程严谨性benchpy32-行">2. 吞吐压测的工程严谨性：bench.py（32 行）</a></li><li class="toc-h3"><a href="#3-主循环入口速览llmenginestep-与-generate">3. 主循环入口速览：LLMEngine.step() 与 generate()</a></li><li class="toc-h3"><a href="#4-vllm-v1-生产级延伸对比为什么生产引擎绝不能只有-5-行-llm">4. vLLM V1 生产级延伸对比：为什么生产引擎绝不能只有 5 行 LLM？</a></li><li class="toc-h2"><a href="#step-5-推荐阅读路线与开篇自检">Step 5 推荐阅读路线与开篇自检</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <script src="./assets/app.js"></script>
+  <script src="./assets/widgets.js"></script>
+</body>
+</html>
