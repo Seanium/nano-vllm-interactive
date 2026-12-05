@@ -1,50 +1,39 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>性能基准剖析与 Nano-vLLM 工程扩展实战蓝图 | Nano-vLLM 交互精学指南</title>
+  <title>性能基准剖析与 Nano-vLLM 工程扩展实战蓝图 · 交互精学版 · Nano-vLLM</title>
   <meta name="description" content="bench.py 吞吐拆解及扩展 Chunked Prefill / Top-p / FP8 量化的代码级路线" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('nanovllm-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">Nano-vLLM → vLLM V1</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Nano-vLLM → vLLM V1<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
-      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="icon-btn" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与控制面</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
 <a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
 <div class="sidebar-group-title">显存与调度核心</div>
@@ -57,19 +46,19 @@
 <div class="sidebar-group-title">模型层与生产演进</div>
 <a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
 <a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
-<a class="nav-link active" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 9</span>
-            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
-          </div>
-          <h1>性能基准剖析与 Nano-vLLM 工程扩展实战蓝图</h1>
-          <p class="chapter-subtitle">bench.py 吞吐拆解及扩展 Chunked Prefill / Top-p / FP8 量化的代码级路线</p>
-        </header>
-        <div class="chapter-body"><div class="guide-hero-grid">
+<a class="nav-link active" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 9 · 源码交互精学版</div>
+        <h1 class="chapter-title">性能基准剖析与 Nano-vLLM 工程扩展实战蓝图</h1>
+        <p class="chapter-subtitle">bench.py 吞吐拆解及扩展 Chunked Prefill / Top-p / FP8 量化的代码级路线</p>
+        <div class="chapter-meta">
+          <span>参考仓库：<a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1) ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><div class="guide-hero-grid">
 <div class="guide-card"><div class="guide-card-title">Part A · 吞吐基准与 Roofline 剖析</div>
     逐行拆解 `bench.py` 测试设计，从硬件带宽视角推导 <strong>Qwen3-0.6B @ RTX 4070 (8GB)</strong> 的理论吞吐上限与有效 HBM 利用率，解释为何 Nano-vLLM 在小模型离线场景以 <strong>1,434.13 tok/s</strong> 反超 vLLM（1,361.84 tok/s），以及该优势在生产负载下为何反转。</div>
 <div class="guide-card"><div class="guide-card-title">Part B · 五大源码级工程扩展蓝图</div>
@@ -705,20 +694,16 @@ graph_vars[<span class="hljs-string">&quot;context_lens&quot;</span>].zero_()   
 <li><strong>真正突破瓶颈的方向</strong>：启用 <strong>FP8 KV Cache</strong>（将 <code>self.kv_cache</code> 从 BF16 量化为 <code>float8_e4m3fn</code>，直接把 $V_{\text{KV}}$ 砍半至 $3.78\,\text{GB}$，理论 Decode 提速近 $1.8\times$ 且翻倍显存并发容量）并结合 <strong>Cascade / Prefix-Shared Attention</strong> 复用 L2 Cache 中的共享前缀 KV！</li>
 </ul>
 </div></details>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../vllm-v1-production/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 8：跃迁至生产级 vLLM V1</span></a>
-    <div></div>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../vllm-v1-production/"><span class="pager-dir">← 上一章 (Part 8)</span><span class="pager-title">跃迁至生产级 vLLM V1</span></a>
+        <div></div>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#part-a解剖-benchpy-与-roofline-硬件性能建模">Part A：解剖 bench.py 与 Roofline 硬件性能建模</a></li><li class="toc-h3"><a href="#step-1-逐行精读-benchpy基准到底测了什么">Step 1 逐行精读 bench.py：基准到底测了什么？</a></li><li class="toc-h3"><a href="#step-2-为什么-nano-vllm-能以-1434-toks-击败-vllm-的-1361-toks">Step 2 为什么 Nano-vLLM 能以 1,434 tok/s 击败 vLLM 的 1,361 tok/s？</a></li><li class="toc-h3"><a href="#step-3-roofline-理论推导qwen3-06b-rtx-4070-的带宽极限">Step 3 Roofline 理论推导：Qwen3-0.6B @ RTX 4070 的带宽极限</a></li><li class="toc-h2"><a href="#part-bnano-vllm-五大核心工程扩展实战蓝图">Part B：Nano-vLLM 五大核心工程扩展实战蓝图</a></li><li class="toc-h3"><a href="#extension-1-扩展-top-k-top-pnucleus采样与-greedy-支持">Extension 1 扩展 Top-k / Top-p（Nucleus）采样与 Greedy 支持</a></li><li class="toc-h3"><a href="#extension-2-升级为全统一混合批-chunked-prefill消除-itl-队头阻塞">Extension 2 升级为全统一混合批 Chunked Prefill（消除 ITL 队头阻塞）</a></li><li class="toc-h3"><a href="#extension-3-修复-blockmanager-的-on-dequeremove-并加入-prefix-cache-命中率指标">Extension 3 修复 BlockManager 的 $O(N)$ deque.remove() 并加入 Prefix Cache 命中率指标</a></li><li class="toc-h3"><a href="#extension-4-为-linearbase-与-loaderpy-扩展-fp8w8a8与-w4a16-量化">Extension 4 为 LinearBase 与 loader.py 扩展 FP8（W8A8）与 W4A16 量化</a></li><li class="toc-h3"><a href="#extension-5-构建-openai-兼容的流式-http-服务fastapi-asyncio">Extension 5 构建 OpenAI 兼容的流式 HTTP 服务（FastAPI + asyncio）</a></li><li class="toc-h2"><a href="#capstone全栈架构与源码排障综合思考题">Capstone：全栈架构与源码排障综合思考题</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   <script src="../assets/widgets.js"></script>
 </body>

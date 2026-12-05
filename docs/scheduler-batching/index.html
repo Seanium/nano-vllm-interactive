@@ -1,50 +1,39 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Continuous Batching 调度器与抢占恢复（Preemption） | Nano-vLLM 交互精学指南</title>
+  <title>Continuous Batching 调度器与抢占恢复（Preemption） · 交互精学版 · Nano-vLLM</title>
   <meta name="description" content="scheduler.py Prefill 优先与 Token 预算 + vLLM V1 Unified Chunked Prefill" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('nanovllm-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">Nano-vLLM → vLLM V1</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Nano-vLLM → vLLM V1<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
-      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="icon-btn" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与控制面</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
 <a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
 <div class="sidebar-group-title">显存与调度核心</div>
@@ -57,19 +46,19 @@
 <div class="sidebar-group-title">模型层与生产演进</div>
 <a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
 <a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
-<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 3</span>
-            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
-          </div>
-          <h1>Continuous Batching 调度器与抢占恢复（Preemption）</h1>
-          <p class="chapter-subtitle">scheduler.py Prefill 优先与 Token 预算 + vLLM V1 Unified Chunked Prefill</p>
-        </header>
-        <div class="chapter-body"><p>如果说 <code>BlockManager</code> 是推理引擎的<strong>页式显存管理单元（MMU）</strong>，那么 <code>Scheduler</code> 就是它的<strong>进程调度器（OS Scheduler）</strong>：在每一个推理步（step）开始前，它必须在有限的 <strong>KV 物理块配额</strong>、<strong>单步计算 Token 预算</strong>与<strong>最大并发序列槽位</strong>三维约束下，决定本步将哪些请求打包送入 GPU、如何处理长提示词分块，以及在显存耗尽时牺牲哪一条请求来避免死锁。</p>
+<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 3 · 源码交互精学版</div>
+        <h1 class="chapter-title">Continuous Batching 调度器与抢占恢复（Preemption）</h1>
+        <p class="chapter-subtitle">scheduler.py Prefill 优先与 Token 预算 + vLLM V1 Unified Chunked Prefill</p>
+        <div class="chapter-meta">
+          <span>参考仓库：<a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1) ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>如果说 <code>BlockManager</code> 是推理引擎的<strong>页式显存管理单元（MMU）</strong>，那么 <code>Scheduler</code> 就是它的<strong>进程调度器（OS Scheduler）</strong>：在每一个推理步（step）开始前，它必须在有限的 <strong>KV 物理块配额</strong>、<strong>单步计算 Token 预算</strong>与<strong>最大并发序列槽位</strong>三维约束下，决定本步将哪些请求打包送入 GPU、如何处理长提示词分块，以及在显存耗尽时牺牲哪一条请求来避免死锁。</p>
 <div class="guide-hero-grid"><div class="guide-card accent-blue"><div class="guide-card-title">1. 双队列状态机</div>
 <p>剖析 <code>waiting</code> / <code>running</code> 双 <code>deque</code>、三维预算约束与 <code>SequenceStatus</code> 流转，理解为什么传统静态批处理（Static Batching）必然浪费 GPU 算力。</p>
 </div>
@@ -502,20 +491,16 @@ seq.append_token(token_id)
 </div></details>
 <div class="takeaway"><p><strong>本章核心收束</strong>：Nano-vLLM 的 <code>Scheduler</code> 用 92 行代码实现了 Continuous Batching 的四大支柱——双 <code>deque</code> 状态流转、前缀感知的 Token 预算与首序列分块、基于 <code>while-else</code> 的 LIFO 抢占重算，以及严格保序的后处理哈希落盘；而生产级 vLLM V1 则在此基础上通过<strong>消除二元阶段（Unified Chunked Prefill）</strong>解决 Decode ITL 毛刺，通过<strong>占位符驱动的异步流水线（<code>AsyncScheduler</code>）</strong>隐藏 CPU 调度开销。下一章我们将进入执行层 <code>ModelRunner</code>，看调度器输出的 <code>seqs</code> 如何跨越进程边界转化为 GPU 上的张量与页表。</p>
 </div>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../block-manager-prefix-cache/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 2：BlockManager 与前缀缓存</span></a>
-    <a class="pager-card pager-next" href="../model-runner-ipc/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 4：ModelRunner 与共享内存 IPC</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../block-manager-prefix-cache/"><span class="pager-dir">← 上一章 (Part 2)</span><span class="pager-title">BlockManager 与前缀缓存</span></a>
+        <a class="pager-card next" href="../model-runner-ipc/"><span class="pager-dir">下一章 (Part 4) →</span><span class="pager-title">ModelRunner 与共享内存 IPC</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-从-static-batching-到-continuous-batching队列与约束建模">Step 1 从 Static Batching 到 Continuous Batching：队列与约束建模</a></li><li class="toc-h2"><a href="#step-2-schedule-phase-1prefill-优先前缀感知预算与首序列分块">Step 2 schedule() Phase 1：Prefill 优先、前缀感知预算与首序列分块</a></li><li class="toc-h3"><a href="#1-前缀缓存感知的未计算-token-核算第-3541-行">1. 前缀缓存感知的未计算 Token 核算（第 35–41 行）</a></li><li class="toc-h3"><a href="#2-为什么只允许第一个序列触发分块第-4243-行">2. 为什么只允许“第一个序列”触发分块（第 42–43 行）？</a></li><li class="toc-h3"><a href="#3-全量预分配页表-vs-延迟入队-running第-4452-行">3. 全量预分配页表 vs 延迟入队 running（第 44–52 行）</a></li><li class="toc-h3"><a href="#4-严格-prefill-decode-分离第-5455-行">4. 严格 Prefill-Decode 分离（第 54–55 行）</a></li><li class="toc-h2"><a href="#step-3-schedule-phase-2decode-推进lifo-抢占与保序归还">Step 3 schedule() Phase 2：Decode 推进、LIFO 抢占与保序归还</a></li><li class="toc-h2"><a href="#step-4-postprocess哈希落盘顺序中间分块丢弃与终结清理">Step 4 postprocess()：哈希落盘顺序、中间分块丢弃与终结清理</a></li><li class="toc-h2"><a href="#step-5-系统建模与数学分析hol-阻塞重算-vs-换出显存封顶">Step 5 系统建模与数学分析：HoL 阻塞、重算 vs 换出、显存封顶</a></li><li class="toc-h3"><a href="#1-严格-prefill-first-为什么会制造-decode-itl-毛刺head-of-line-blocking">1. 严格 Prefill-First 为什么会制造 Decode ITL 毛刺（Head-of-Line Blocking）？</a></li><li class="toc-h3"><a href="#2-抢占恢复的数学权衡recompute重算vs-swapcpu-换出">2. 抢占恢复的数学权衡：Recompute（重算）vs Swap（CPU 换出）</a></li><li class="toc-h3"><a href="#3-maxnumbatchedtokens-如何封顶激活显存峰值">3. max_num_batched_tokens 如何封顶激活显存峰值？</a></li><li class="toc-h2"><a href="#step-6-vllm-v1-生产级延伸统一-chunked-prefill-与异步调度重叠">Step 6 vLLM V1 生产级延伸：统一 Chunked Prefill 与异步调度重叠</a></li><li class="toc-h3"><a href="#1-消除二元-isprefill统一的-token-追赶模型">1. 消除二元 is_prefill：统一的 Token 追赶模型</a></li><li class="toc-h3"><a href="#2-调度优先级反转先-running再用剩余预算切块接纳-waiting">2. 调度优先级反转：先 RUNNING，再用剩余预算切块接纳 WAITING</a></li><li class="toc-h3"><a href="#3-asyncscheduler用占位符让-cpu-调度与-gpu-执行流水线重叠">3. AsyncScheduler：用占位符让 CPU 调度与 GPU 执行流水线重叠</a></li><li class="toc-h2"><a href="#step-7-源码自测与工程思考题">Step 7 源码自测与工程思考题</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   <script src="../assets/widgets.js"></script>
 </body>

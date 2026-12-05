@@ -1,50 +1,39 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>多卡执行器、共享内存 IPC 与 KV Cache 显存探测 | Nano-vLLM 交互精学指南</title>
+  <title>多卡执行器、共享内存 IPC 与 KV Cache 显存探测 · 交互精学版 · Nano-vLLM</title>
   <meta name="description" content="model_runner.py 进程协同、prepare_prefill/decode 与 vLLM V1 持久化 InputBatch" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('nanovllm-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">Nano-vLLM → vLLM V1</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Nano-vLLM → vLLM V1<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
-      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="icon-btn" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与控制面</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
 <a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
 <div class="sidebar-group-title">显存与调度核心</div>
@@ -57,19 +46,19 @@
 <div class="sidebar-group-title">模型层与生产演进</div>
 <a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
 <a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
-<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 4</span>
-            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
-          </div>
-          <h1>多卡执行器、共享内存 IPC 与 KV Cache 显存探测</h1>
-          <p class="chapter-subtitle">model_runner.py 进程协同、prepare_prefill/decode 与 vLLM V1 持久化 InputBatch</p>
-        </header>
-        <div class="chapter-body"><p>前面三章我们走完了控制面（Control Plane）的全部逻辑：<code>LLMEngine</code> 负责请求生命周期，<code>BlockManager</code> 负责逻辑块到物理块的映射与前缀缓存，<code>Scheduler</code> 决定每一步调度哪些 <code>Sequence</code>。但到目前为止，这些逻辑全部运行在 CPU 上，还没有一行代码触碰 GPU 显存、多卡通信或张量打包。</p>
+<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 4 · 源码交互精学版</div>
+        <h1 class="chapter-title">多卡执行器、共享内存 IPC 与 KV Cache 显存探测</h1>
+        <p class="chapter-subtitle">model_runner.py 进程协同、prepare_prefill/decode 与 vLLM V1 持久化 InputBatch</p>
+        <div class="chapter-meta">
+          <span>参考仓库：<a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1) ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>前面三章我们走完了控制面（Control Plane）的全部逻辑：<code>LLMEngine</code> 负责请求生命周期，<code>BlockManager</code> 负责逻辑块到物理块的映射与前缀缓存，<code>Scheduler</code> 决定每一步调度哪些 <code>Sequence</code>。但到目前为止，这些逻辑全部运行在 CPU 上，还没有一行代码触碰 GPU 显存、多卡通信或张量打包。</p>
 <p>本章进入执行面（Execution Plane）的核心枢纽——<code>nanovllm/engine/model_runner.py</code>（全文仅 257 行）。它承担四项关键职责：</p>
 <div class="guide-hero-grid">
   <div class="guide-card accent-blue">
@@ -614,20 +603,16 @@ ctx = mp.get_context(<span class="hljs-string">&quot;spawn&quot;</span>)
 </div></details>
 <div class="takeaway"><p><strong>本章核心收获</strong>：<code>ModelRunner</code> 用 257 行代码打通了控制面到 GPU 执行面的最后一公里——用 <code>SharedMemory</code> + <code>Event</code> + <code>dist.barrier()</code> 实现极简零依赖的多卡广播；用 <code>warmup_model()</code> 实测激活峰值配合 <code>total * u - used - peak + current</code> 避免重复扣减常驻显存；用 1D Ragged <code>cu_seqlens_q</code> / <code>cu_seqlens_k</code> 与锁页异步 H2D 把 Prefix Cache 与变长批无缝喂给底层内核。下一章 <a href="../attention-triton-kv/">Part 5：注意力内核与 Triton KV 写入</a> 将直击 <code>store_kvcache_kernel</code> 与 FlashAttention 是如何消费这份 <code>Context</code> 的。</p>
 </div>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../scheduler-batching/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 3：Continuous Batching 调度</span></a>
-    <a class="pager-card pager-next" href="../attention-triton-kv/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 5：Attention 与 Triton KV</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../scheduler-batching/"><span class="pager-dir">← 上一章 (Part 3)</span><span class="pager-title">Continuous Batching 调度</span></a>
+        <a class="pager-card next" href="../attention-triton-kv/"><span class="pager-dir">下一章 (Part 5) →</span><span class="pager-title">Attention 与 Triton KV</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-进程拓扑初始化顺序与默认上下文陷阱">Step 1 进程拓扑、初始化顺序与默认上下文陷阱</a></li><li class="toc-h2"><a href="#step-2-多进程-sharedmemory-ipc-与双边同步协议">Step 2 多进程 SharedMemory IPC 与双边同步协议</a></li><li class="toc-h3"><a href="#帧格式与三道防竞态屏障">帧格式与三道防竞态屏障</a></li><li class="toc-h2"><a href="#step-3-显存峰值探测warmupmodel与-kv-cache-精确分配">Step 3 显存峰值探测（warmup_model）与 KV Cache 精确分配</a></li><li class="toc-h3"><a href="#31-warmupmodel构造最坏情况的-prefill-压力测试">3.1 warmup_model()：构造最坏情况的 Prefill 压力测试</a></li><li class="toc-h3"><a href="#32-allocatekvcache显存余额公式的严格推导">3.2 allocate_kv_cache()：显存余额公式的严格推导</a></li><li class="toc-h2"><a href="#step-4-批张量打包prepareprefillpreparedecode-与异步-h2d">Step 4 批张量打包：prepare_prefill、prepare_decode 与异步 H2D</a></li><li class="toc-h3"><a href="#41-为什么采用-1d-ragged-展平而非-2d-padding">4.1 为什么采用 1D Ragged 展平而非 2D Padding？</a></li><li class="toc-h3"><a href="#42-逐行解剖-prepareprefill支持-prefix-cache-与-chunked-prefill">4.2 逐行解剖 prepare_prefill()（支持 Prefix Cache 与 Chunked Prefill）</a></li><li class="toc-h3"><a href="#43-preparedecode-与-preparesample">4.3 prepare_decode() 与 prepare_sample()</a></li><li class="toc-h2"><a href="#step-5-执行闭环runmodel-与-run">Step 5 执行闭环：run_model() 与 run()</a></li><li class="toc-h2"><a href="#step-6-vllm-v1-生产级延伸持久化-batch-状态与零拷贝-tensor-arena">Step 6 vLLM V1 生产级延伸：持久化 Batch 状态与零拷贝 Tensor Arena</a></li><li class="toc-h3"><a href="#61-瓶颈一每步重传与重建全量状态-持久化状态表-增量-diff">6.1 瓶颈一：每步重传与重建全量状态 → 持久化状态表 + 增量 Diff</a></li><li class="toc-h3"><a href="#62-瓶颈二单槽-1-mib-in-band-pickle-messagequeue-与-shmtensorarena">6.2 瓶颈二：单槽 1 MiB In-Band Pickle → MessageQueue 与 ShmTensorArena</a></li><li class="toc-h2"><a href="#工程自测与源码思考题">工程自测与源码思考题</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   <script src="../assets/widgets.js"></script>
 </body>

@@ -200,86 +200,72 @@ function buildPageHtml(ch, idx, rendered) {
   const prefix = isRoot ? './' : '../';
   const prev = idx > 0 ? CHAPTERS[idx - 1] : null;
   const next = idx < CHAPTERS.length - 1 ? CHAPTERS[idx + 1] : null;
+  const prevHref = prev ? (prev.slug === '' ? `${prefix}index.html` : `${prefix}${prev.slug}/`) : null;
+  const nextHref = next ? `${prefix}${next.slug}/` : null;
   const tocHtml = rendered.toc.length
     ? `<aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list">${rendered.toc.map(t => `<li class="toc-${t.tag}"><a href="#${t.id}">${escapeHtml(t.text)}</a></li>`).join('')}</ul></aside>`
     : `<aside class="toc-sidebar"></aside>`;
   const footnotesHtml = rendered.footnotes.length
     ? `<section class="endnotes-section" id="footnotes"><h2>本节注释</h2><ol>${rendered.footnotes.map(f => `<li id="fn-${f.idx}">${f.html} <a class="fn-back" href="#fnref-${f.idx}">↩ 返回正文</a></li>`).join('')}</ol></section>`
     : '';
-  const pagerHtml = `<nav class="chapter-pager" aria-label="章节导航">
-    ${prev ? `<a class="pager-card pager-prev" href="${prev.slug === '' ? `${prefix}index.html` : `${prefix}${prev.slug}/`}"><span class="pager-dir">← 上一章</span><span class="pager-title">${prev.part}：${escapeHtml(prev.short)}</span></a>` : '<div></div>'}
-    ${next ? `<a class="pager-card pager-next" href="${prefix}${next.slug}/"><span class="pager-dir">下一章 →</span><span class="pager-title">${next.part}：${escapeHtml(next.short)}</span></a>` : '<div></div>'}
-  </nav>`;
 
   return `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(ch.title)} | Nano-vLLM 交互精学指南</title>
+  <title>${escapeHtml(ch.title)} · 交互精学版 · Nano-vLLM</title>
   <meta name="description" content="${escapeHtml(ch.subtitle)}" />
   <link rel="stylesheet" href="${prefix}assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('nanovllm-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\\\(', '\\\\)'], ['$', '$']], displayMath: [['\\\\[', '\\\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\\\(', '\\\\)']], displayMath: [['$$', '$$'], ['\\\\[', '\\\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="${prefix}index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">Nano-vLLM → vLLM V1</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="${prefix}index.html">Nano-vLLM → vLLM V1<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <a class="topbar-link" href="${UPSTREAM_URL}" target="_blank" rel="noopener">nano-vllm ↗</a>
-      <a class="topbar-link" href="${VLLM_URL}" target="_blank" rel="noopener">vLLM ↗</a>
-      <a class="icon-btn github-link" href="${REPO_URL}" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <a class="icon-btn" href="${UPSTREAM_URL}" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="icon-btn" href="${VLLM_URL}" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn" href="${REPO_URL}" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner">${buildSidebar(ch.slug, prefix)}</div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">${escapeHtml(ch.part)}</span>
-            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
-          </div>
-          <h1>${escapeHtml(ch.title)}</h1>
-          <p class="chapter-subtitle">${escapeHtml(ch.subtitle)}</p>
-        </header>
-        <div class="chapter-body">${rendered.html}</div>
-        ${footnotesHtml}
-        ${pagerHtml}
-        <footer class="site-footer">
-          <p>基于 <a href="${UPSTREAM_URL}" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="${VLLM_URL}" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
-        </footer>
-      </article>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航">${buildSidebar(ch.slug, prefix)}</aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">${escapeHtml(ch.part)} · 源码交互精学版</div>
+        <h1 class="chapter-title">${escapeHtml(ch.title)}</h1>
+        <p class="chapter-subtitle">${escapeHtml(ch.subtitle)}</p>
+        <div class="chapter-meta">
+          <span>参考仓库：<a href="${UPSTREAM_URL}" target="_blank" rel="noopener">nano-vllm ↗</a></span>
+          <span>·</span>
+          <span><a href="${VLLM_URL}" target="_blank" rel="noopener">vllm-project/vllm (V1) ↗</a></span>
+        </div>
+      </header>
+      <article class="prose">${rendered.html}</article>
+      ${footnotesHtml}
+      <nav class="chapter-pager" aria-label="章节导航">
+        ${prev ? `<a class="pager-card prev" href="${prevHref}"><span class="pager-dir">← 上一章 (${escapeHtml(prev.part)})</span><span class="pager-title">${escapeHtml(prev.short)}</span></a>` : '<div></div>'}
+        ${next ? `<a class="pager-card next" href="${nextHref}"><span class="pager-dir">下一章 (${escapeHtml(next.part)}) →</span><span class="pager-title">${escapeHtml(next.short)}</span></a>` : '<div></div>'}
+      </nav>
     </main>
     ${tocHtml}
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="${prefix}assets/app.js"></script>
   <script src="${prefix}assets/widgets.js"></script>
 </body>

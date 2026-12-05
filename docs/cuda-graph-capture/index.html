@@ -1,50 +1,39 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CUDA Graph 静态图捕获、回放与内存池复用 | Nano-vLLM 交互精学指南</title>
+  <title>CUDA Graph 静态图捕获、回放与内存池复用 · 交互精学版 · Nano-vLLM</title>
   <meta name="description" content="消除 Decode 阶段 CPU 发射瓶颈 + vLLM V1 Piecewise CUDA Graph &amp; torch.compile" />
   <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('nanovllm-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="../index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">Nano-vLLM → vLLM V1</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Nano-vLLM → vLLM V1<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
-      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="icon-btn" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与控制面</div>
 <a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
 <a class="nav-link" href="../sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
 <div class="sidebar-group-title">显存与调度核心</div>
@@ -57,19 +46,19 @@
 <div class="sidebar-group-title">模型层与生产演进</div>
 <a class="nav-link" href="../tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
 <a class="nav-link" href="../vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
-<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 6</span>
-            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
-          </div>
-          <h1>CUDA Graph 静态图捕获、回放与内存池复用</h1>
-          <p class="chapter-subtitle">消除 Decode 阶段 CPU 发射瓶颈 + vLLM V1 Piecewise CUDA Graph &amp; torch.compile</p>
-        </header>
-        <div class="chapter-body"><p>在现代 LLM 推理引擎中，<strong>Decode 阶段的小/中批量延迟</strong>往往并不取决于 GPU 的浮点算力，甚至在中小模型上连 HBM 显存带宽都尚未打满——真正的瓶颈藏在 CPU 侧逐个向 GPU 发射 CUDA Kernel 的调度链路里。Nano-vLLM 仅用不到 60 行核心代码（<code>nanovllm/engine/model_runner.py</code> 中的 <code>capture_cudagraph()</code> 与 <code>run_model()</code>），就完整实现了静态分桶、逆序共享内存池捕获与零分配就地回放。本章将从底层硬件时序出发，逐行拆解这 60 行代码背后的每一项工程契约，并进一步延伸至生产级 vLLM V1 的 <strong>Piecewise CUDA Graphs</strong> 与 <code>torch.compile</code> 分段编译体系。</p>
+<a class="nav-link" href="../benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 6 · 源码交互精学版</div>
+        <h1 class="chapter-title">CUDA Graph 静态图捕获、回放与内存池复用</h1>
+        <p class="chapter-subtitle">消除 Decode 阶段 CPU 发射瓶颈 + vLLM V1 Piecewise CUDA Graph &amp; torch.compile</p>
+        <div class="chapter-meta">
+          <span>参考仓库：<a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1) ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>在现代 LLM 推理引擎中，<strong>Decode 阶段的小/中批量延迟</strong>往往并不取决于 GPU 的浮点算力，甚至在中小模型上连 HBM 显存带宽都尚未打满——真正的瓶颈藏在 CPU 侧逐个向 GPU 发射 CUDA Kernel 的调度链路里。Nano-vLLM 仅用不到 60 行核心代码（<code>nanovllm/engine/model_runner.py</code> 中的 <code>capture_cudagraph()</code> 与 <code>run_model()</code>），就完整实现了静态分桶、逆序共享内存池捕获与零分配就地回放。本章将从底层硬件时序出发，逐行拆解这 60 行代码背后的每一项工程契约，并进一步延伸至生产级 vLLM V1 的 <strong>Piecewise CUDA Graphs</strong> 与 <code>torch.compile</code> 分段编译体系。</p>
 <div class="guide-hero-grid">
 <div class="guide-card accent-red"><div class="guide-card-title">Launch-Bound 瓶颈</div>
     单步 Decode 触发 340+ 个微小 Kernel，Python → ATen → CUDA 驱动的 CPU 发射开销达数毫秒，导致 GPU SM 长时间空转。</div>
@@ -511,20 +500,16 @@ slot = tl.load(slot_mapping_ptr + idx)
 <li><strong>跃迁至 vLLM V1</strong>：通过 <code>torch.compile</code> 按 <code>unified_attention_with_output</code> 切图实现 <strong>Piecewise CUDA Graphs</strong>，再借助嵌套 <code>CUDAGraphWrapper</code> 与 <code>CudaGraphManager</code> 统一调度 <code>FULL_AND_PIECEWISE</code> 双模式，并引入 <code>profile_cudagraph_memory()</code> 在 KV Cache 分配前精准外推图显存预算。</li>
 </ol>
 </div>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <a class="pager-card pager-prev" href="../attention-triton-kv/"><span class="pager-dir">← 上一章</span><span class="pager-title">Part 5：Attention 与 Triton KV</span></a>
-    <a class="pager-card pager-next" href="../tp-layers-loader/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 7：TP 算子层与 Qwen3 模型</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../attention-triton-kv/"><span class="pager-dir">← 上一章 (Part 5)</span><span class="pager-title">Attention 与 Triton KV</span></a>
+        <a class="pager-card next" href="../tp-layers-loader/"><span class="pager-dir">下一章 (Part 7) →</span><span class="pager-title">TP 算子层与 Qwen3 模型</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-第一性原理为什么-decode-阶段是-cpu-launch-bound">Step 1 第一性原理：为什么 Decode 阶段是 CPU Launch-Bound？</a></li><li class="toc-h2"><a href="#step-2-静态分桶逆序捕获与共享内存池capturecudagraph-逐行精读">Step 2 静态分桶、逆序捕获与共享内存池：capture_cudagraph() 逐行精读</a></li><li class="toc-h3"><a href="#1-静态缓冲区与首地址不变性l226l233">1. 静态缓冲区与首地址不变性（L226–L233）</a></li><li class="toc-h3"><a href="#2-混合步长分桶策略l234">2. 混合步长分桶策略（L234）</a></li><li class="toc-h3"><a href="#3-核心技巧逆序捕获reversedselfgraphbs与共享-graphpooll238l246">3. 核心技巧：逆序捕获（reversed(self.graph_bs)）与共享 graph_pool（L238–L246）</a></li><li class="toc-h3"><a href="#4-warmup-pass-与-dummy-context-的边界考量l240l248">4. Warmup Pass 与 Dummy Context 的边界考量（L240–L248）</a></li><li class="toc-h3"><a href="#5-多卡环境下的安全析构exitl50l59">5. 多卡环境下的安全析构：exit()（L50–L59）</a></li><li class="toc-h2"><a href="#step-3-分桶对齐零分配回放与槽位防护preparedecode-与-runmodel">Step 3 分桶对齐、零分配回放与槽位防护：prepare_decode() 与 run_model()</a></li><li class="toc-h3"><a href="#1-eager-回退分支l197l198">1. Eager 回退分支（L197–L198）</a></li><li class="toc-h3"><a href="#2-就地覆写与双保险防护l204l210">2. 就地覆写与双保险防护（L204–L210）</a></li><li class="toc-h3"><a href="#3-为何-computelogits-刻意留在静态图之外l212">3. 为何 compute_logits() 刻意留在静态图之外？（L212）</a></li><li class="toc-h2"><a href="#step-4-vllm-v1-生产级延伸piecewise-cuda-graphstorchcompile-与-cudagraphmanager">Step 4 vLLM V1 生产级延伸：Piecewise CUDA Graphs、torch.compile 与 CudaGraphManager</a></li><li class="toc-h3"><a href="#1-piecewise-compilation-piecewise-cuda-graphs-原理">1. Piecewise Compilation + Piecewise CUDA Graphs 原理</a></li><li class="toc-h3"><a href="#2-五种-cudagraphmode-与嵌套-cudagraphwrapper-调度">2. 五种 CUDAGraphMode 与嵌套 CUDAGraphWrapper 调度</a></li><li class="toc-h3"><a href="#3-cudagraphmanager-源码级特性vllmv1workergpucudagraphutilspy">3. CudaGraphManager 源码级特性（vllm/v1/worker/gpu/cudagraph_utils.py）</a></li><li class="toc-h2"><a href="#工程自测与思考题">工程自测与思考题</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>
   <script src="../assets/widgets.js"></script>
 </body>

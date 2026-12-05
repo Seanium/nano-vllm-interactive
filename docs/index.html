@@ -1,50 +1,39 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nano-vLLM 源码精读与 vLLM V1 进阶指南 | Nano-vLLM 交互精学指南</title>
+  <title>Nano-vLLM 源码精读与 vLLM V1 进阶指南 · 交互精学版 · Nano-vLLM</title>
   <meta name="description" content="用 1,200 行极简代码吃透现代 LLM 推理引擎，并逐层对接生产级 vLLM V1 源码" />
   <link rel="stylesheet" href="./assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
   <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('nanovllm-theme');
-        if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
-        else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
-      } catch (e) {}
-    })();
     window.MathJax = {
-      tex: { inlineMath: [['\\(', '\\)'], ['$', '$']], displayMath: [['\\[', '\\]']], processEscapes: true, tags: 'none' },
-      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] },
-      svg: { fontCache: 'global' }
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
     };
   </script>
-  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
 </head>
-<body class="edition-guide">
-  <div class="progress-bar" id="progressBar"></div>
-  <header class="topbar">
-    <div class="topbar-left">
-      <button type="button" class="icon-btn mobile-menu-btn" id="menuBtn" aria-label="打开目录">☰</button>
-      <a class="brand" href="./index.html">
-        <span class="brand-badge">精学版</span>
-        <span class="brand-title">Nano-vLLM → vLLM V1</span>
-      </a>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="./index.html">Nano-vLLM → vLLM V1<span>交互精学版</span></a>
     </div>
-    <div class="topbar-right">
-      <a class="topbar-link" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
-      <a class="topbar-link" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
-      <a class="icon-btn github-link" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
-        <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a>
+      <a class="icon-btn" href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vLLM ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/nano-vllm-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
-      <button type="button" class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
     </div>
   </header>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="全书目录">
-      <div class="sidebar-inner"><div class="sidebar-group-title">总览与控制面</div>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与控制面</div>
 <a class="nav-link active" href="./index.html"><span class="nav-part">P0</span><span>全景地图与源码总览</span></a>
 <a class="nav-link" href="./sequence-and-engine/"><span class="nav-part">P1</span><span>Sequence 与 LLMEngine</span></a>
 <div class="sidebar-group-title">显存与调度核心</div>
@@ -57,19 +46,19 @@
 <div class="sidebar-group-title">模型层与生产演进</div>
 <a class="nav-link" href="./tp-layers-loader/"><span class="nav-part">P7</span><span>TP 算子层与 Qwen3 模型</span></a>
 <a class="nav-link" href="./vllm-v1-production/"><span class="nav-part">P8</span><span>跃迁至生产级 vLLM V1</span></a>
-<a class="nav-link" href="./benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></div>
-    </aside>
-    <main class="main-content">
-      <article class="chapter-article">
-        <header class="chapter-header">
-          <div class="chapter-meta-row">
-            <span class="chapter-part">Part 0</span>
-            <span class="edition-tag tag-guide">源码精学版 · nano-vllm 全量剖析 + vLLM V1 延伸</span>
-          </div>
-          <h1>Nano-vLLM 源码精读与 vLLM V1 进阶指南</h1>
-          <p class="chapter-subtitle">用 1,200 行极简代码吃透现代 LLM 推理引擎，并逐层对接生产级 vLLM V1 源码</p>
-        </header>
-        <div class="chapter-body"><p>现代大语言模型推理引擎（如 vLLM V1、SGLang、TensorRT-LLM）动辄数十万行工程代码，初学者很容易迷失在分布式 RPC、多模态流水线与后端适配层中，难以看清推理加速的第一性原理。<strong>Nano-vLLM</strong>（<a href="https://github.com/GeeeekExplorer/nano-vllm">GeeeekExplorer/nano-vllm</a>）将现代 LLM 推理引擎的核心骨架完整提炼到了极简规模：核心包 <code>nanovllm/</code> 仅 <strong>19 个 Python 文件、1,385 行代码</strong>（计入根目录 <code>example.py</code> 与 <code>bench.py</code> 全仓共 <strong>21 个 <code>.py</code> 文件、1,450 行</strong>），却完整实现了 <strong>Continuous Batching、PagedAttention、自动前缀缓存（Prefix Caching）、Triton KV 写入内核、CUDA Graph 静态图回放、<code>torch.compile</code> 算子融合与张量并行（TP）</strong>，并在单卡离线吞吐基准上达到与生产级 vLLM 相当甚至略胜一筹的实测表现。</p>
+<a class="nav-link" href="./benchmark-extending/"><span class="nav-part">P9</span><span>基准剖析与工程扩展蓝图</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 0 · 源码交互精学版</div>
+        <h1 class="chapter-title">Nano-vLLM 源码精读与 vLLM V1 进阶指南</h1>
+        <p class="chapter-subtitle">用 1,200 行极简代码吃透现代 LLM 推理引擎，并逐层对接生产级 vLLM V1 源码</p>
+        <div class="chapter-meta">
+          <span>参考仓库：<a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">nano-vllm ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1) ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>现代大语言模型推理引擎（如 vLLM V1、SGLang、TensorRT-LLM）动辄数十万行工程代码，初学者很容易迷失在分布式 RPC、多模态流水线与后端适配层中，难以看清推理加速的第一性原理。<strong>Nano-vLLM</strong>（<a href="https://github.com/GeeeekExplorer/nano-vllm">GeeeekExplorer/nano-vllm</a>）将现代 LLM 推理引擎的核心骨架完整提炼到了极简规模：核心包 <code>nanovllm/</code> 仅 <strong>19 个 Python 文件、1,385 行代码</strong>（计入根目录 <code>example.py</code> 与 <code>bench.py</code> 全仓共 <strong>21 个 <code>.py</code> 文件、1,450 行</strong>），却完整实现了 <strong>Continuous Batching、PagedAttention、自动前缀缓存（Prefix Caching）、Triton KV 写入内核、CUDA Graph 静态图回放、<code>torch.compile</code> 算子融合与张量并行（TP）</strong>，并在单卡离线吞吐基准上达到与生产级 vLLM 相当甚至略胜一筹的实测表现。</p>
 <p>本交互式指南以 <strong>“第一性原理 → Nano-vLLM 逐行源码 → vLLM V1 生产级源码演进”</strong> 为主线，带你先在 1,400 行可读代码中彻底打通控制面、显存池、执行器、注意力内核与并行算子，再逐模块映射到 <code>vllm/v1/</code> 真实生产实现。</p>
 <div class="guide-hero-grid">
 <div class="guide-card"><div class="guide-card-title">1,385 行核心源码全景</div>
@@ -537,20 +526,16 @@
 </div></details>
 <div class="takeaway"><p><strong>Part 0 核心收获</strong>：Nano-vLLM 用 <strong>1,385 行核心代码（全仓 21 文件 1,450 行）</strong> 构建了一个零删减核心算法的现代 LLM 推理引擎。记住全链路的主干节奏——<strong><code>LLMEngine.step()</code> 驱动 <code>Scheduler</code> 与 <code>BlockManager</code> 决定“算什么与存哪里”，<code>ModelRunner</code> 通过 <code>set_context</code> + CUDA Graph 驱动 <code>Qwen3ForCausalLM</code> 与 Triton/FlashAttention 完成 GPU 计算，最后 <code>Sampler</code> 产出新 token 回写状态</strong>。接下来，我们正式进入 <a href="sequence-and-engine/">Part 1: Sequence、Config 与 LLMEngine</a>，从第一行控制面代码开始逐行精读。</p>
 </div>
-</div>
-        
-        <nav class="chapter-pager" aria-label="章节导航">
-    <div></div>
-    <a class="pager-card pager-next" href="./sequence-and-engine/"><span class="pager-dir">下一章 →</span><span class="pager-title">Part 1：Sequence 与 LLMEngine</span></a>
-  </nav>
-        <footer class="site-footer">
-          <p>基于 <a href="https://github.com/GeeeekExplorer/nano-vllm" target="_blank" rel="noopener">GeeeekExplorer/nano-vllm</a> 与 <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">vllm-project/vllm (V1)</a> 源码分析构建。</p>
-        </footer>
-      </article>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <div></div>
+        <a class="pager-card next" href="./sequence-and-engine/"><span class="pager-dir">下一章 (Part 1) →</span><span class="pager-title">Sequence 与 LLMEngine</span></a>
+      </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#step-1-为什么-1385-行代码能追平生产级-vllm">Step 1 为什么 1,385 行代码能追平生产级 vLLM？</a></li><li class="toc-h2"><a href="#step-2-端到端数据流全景从-llmgenerate-到下一个-token">Step 2 端到端数据流全景：从 LLM.generate() 到下一个 Token</a></li><li class="toc-h2"><a href="#step-3-全仓库逐文件清单与-vllm-v1-生产模块对照">Step 3 全仓库逐文件清单与 vLLM V1 生产模块对照</a></li><li class="toc-h3"><a href="#一入口脚本与全局配置6-个文件-108-行">一、入口脚本与全局配置（6 个文件 · 108 行）</a></li><li class="toc-h3"><a href="#二引擎控制显存池与执行器5-个文件-642-行">二、引擎控制、显存池与执行器（5 个文件 · 642 行）</a></li><li class="toc-h3"><a href="#三算子内核模型实现与工具模块10-个文件-700-行">三、算子内核、模型实现与工具模块（10 个文件 · 700 行）</a></li><li class="toc-h2"><a href="#step-4-入口源码走读examplepybenchpy-与-5-行-llmpy">Step 4 入口源码走读：example.py、bench.py 与 5 行 llm.py</a></li><li class="toc-h3"><a href="#1-最小调用流examplepy33-行">1. 最小调用流：example.py（33 行）</a></li><li class="toc-h3"><a href="#2-吞吐压测的工程严谨性benchpy32-行">2. 吞吐压测的工程严谨性：bench.py（32 行）</a></li><li class="toc-h3"><a href="#3-主循环入口速览llmenginestep-与-generate">3. 主循环入口速览：LLMEngine.step() 与 generate()</a></li><li class="toc-h3"><a href="#4-vllm-v1-生产级延伸对比为什么生产引擎绝不能只有-5-行-llm">4. vLLM V1 生产级延伸对比：为什么生产引擎绝不能只有 5 行 LLM？</a></li><li class="toc-h2"><a href="#step-5-推荐阅读路线与开篇自检">Step 5 推荐阅读路线与开篇自检</a></li></ul></aside>
   </div>
-  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" src="" alt="" /><p id="lightboxCap"></p></div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="./assets/app.js"></script>
   <script src="./assets/widgets.js"></script>
 </body>
