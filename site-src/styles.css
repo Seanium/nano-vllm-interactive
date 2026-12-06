@@ -1332,3 +1332,44 @@ html, body {
     max-height: 88dvh;
   }
 }
+
+
+/* ===== MathJax Copy-TeX Selectability & Toast ===== */
+mjx-container {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  cursor: text;
+  transition: background-color 0.15s ease;
+}
+
+mjx-container:hover {
+  background: var(--primary-soft);
+  border-radius: 4px;
+}
+
+.copy-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  transform: translate(-50%, 12px);
+  background: var(--text);
+  color: var(--bg);
+  font-size: 0.82rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  padding: 0.5rem 0.9rem;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 300;
+  max-width: min(90vw, 480px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.copy-toast.show {
+  opacity: 0.96;
+  transform: translate(-50%, 0);
+}

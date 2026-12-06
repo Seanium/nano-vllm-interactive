@@ -125,3 +125,149 @@ document.addEventListener('DOMContentLoaded', () => {
     spy();
   }
 });
+
+
+// ===== MathJax 3 Copy-TeX (drag selection + double-click copy) =====
+(function initMathJaxCopyTex() {
+  let toastTimer = null;
+  function showToast(msg) {
+    let el = document.getElementById('latexCopyToast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'latexCopyToast';
+      el.className = 'copy-toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+  }
+
+  function formatTex(tex, isDisplay) {
+    const clean = (tex || '').trim();
+    if (!clean) return '';
+    return isDisplay ? `\n$$\n${clean}\n$$\n` : `$${clean}$`;
+  }
+
+  function annotateMathJax() {
+    const mj = window.MathJax;
+    if (!mj || !mj.startup || !mj.startup.document || !mj.startup.document.getMathItemsWithin) return false;
+    try {
+      const items = mj.startup.document.getMathItemsWithin(document.body);
+      for (const item of items) {
+        const root = item && item.typesetRoot;
+        if (!root) continue;
+        if (root.dataset.tex !== item.math) {
+          root.dataset.tex = item.math || '';
+          root.dataset.display = item.display ? '1' : '0';
+          if (!root.getAttribute('title')) root.setAttribute('title', '双击复制 LaTeX 源码');
+        }
+      }
+      return items.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  function closestMjx(node) {
+    const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    return el && el.closest ? el.closest('mjx-container') : null;
+  }
+
+  function copyFallback(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch {}
+    ta.remove();
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    // Watch for MathJax inserting mjx-container asynchronously
+    const obs = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const n of m.addedNodes) {
+          if (n.nodeType === 1 && (n.tagName === 'MJX-CONTAINER' || (n.querySelector && n.querySelector('mjx-container')))) {
+            annotateMathJax();
+            return;
+          }
+        }
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    if (window.MathJax && window.MathJax.startup && window.MathJax.startup.promise) {
+      window.MathJax.startup.promise.then(annotateMathJax).catch(() => {});
+    }
+  });
+
+  // 1) Drag-selection copy: preserve inline $...$ and display $$...$$ LaTeX
+  document.addEventListener('copy', (e) => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    annotateMathJax();
+
+    const range = sel.getRangeAt(0).cloneRange();
+    const startMjx = closestMjx(range.startContainer);
+    const endMjx = closestMjx(range.endContainer);
+
+    // Selection wholly inside a single formula
+    if (startMjx && startMjx === endMjx && startMjx.dataset.tex) {
+      const out = formatTex(startMjx.dataset.tex, startMjx.dataset.display === '1').trim();
+      if (out && e.clipboardData) {
+        e.clipboardData.setData('text/plain', out);
+        e.preventDefault();
+      }
+      return;
+    }
+
+    if (startMjx) range.setStartBefore(startMjx);
+    if (endMjx) range.setEndAfter(endMjx);
+
+    const frag = range.cloneContents();
+    const mjxNodes = frag.querySelectorAll('mjx-container[data-tex]');
+    if (!mjxNodes.length) return; // Plain text / code selection -> keep native copy
+
+    mjxNodes.forEach((node) => {
+      const tex = formatTex(node.dataset.tex, node.dataset.display === '1');
+      node.replaceWith(document.createTextNode(tex));
+    });
+    frag.querySelectorAll('mjx-assistive-mml').forEach((n) => n.remove());
+
+    const tmp = document.createElement('div');
+    tmp.style.cssText = 'position:fixed;left:-99999px;top:0;opacity:0;pointer-events:none;';
+    tmp.appendChild(frag);
+    document.body.appendChild(tmp);
+    const text = (tmp.innerText || tmp.textContent || '').replace(/\n{3,}/g, '\n\n');
+    tmp.remove();
+
+    if (e.clipboardData) {
+      e.clipboardData.setData('text/plain', text);
+      e.preventDefault();
+    }
+  });
+
+  // 2) Double-click any formula to copy its LaTeX directly
+  document.addEventListener('dblclick', async (e) => {
+    const mjx = closestMjx(e.target);
+    if (!mjx) return;
+    annotateMathJax();
+    if (!mjx.dataset.tex) return;
+    const out = formatTex(mjx.dataset.tex, mjx.dataset.display === '1').trim();
+    if (!out) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(out);
+      } else {
+        copyFallback(out);
+      }
+      const preview = out.length > 42 ? out.slice(0, 42) + '…' : out;
+      showToast(`已复制 LaTeX：${preview}`);
+    } catch {
+      copyFallback(out);
+      showToast('已复制 LaTeX 源码');
+    }
+  });
+})();
