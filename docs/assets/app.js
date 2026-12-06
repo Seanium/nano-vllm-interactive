@@ -343,18 +343,23 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch {}
   }
 
-  // Record proportional hint when clicking version switcher so first visit to counterpart lands nearby
+  // Save immediately before any same-origin navigation (sidebar, pager, in-text links, version switch)
   document.addEventListener('click', (e) => {
-    const a = e.target && e.target.closest ? e.target.closest('.version-switch a, .chapter-meta a') : null;
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a || !a.href) return;
     try {
       const targetUrl = new URL(a.href, location.href);
       if (targetUrl.origin !== location.origin) return;
+      const targetPath = normPath(targetUrl.pathname);
+      if (targetPath === pagePath) return; // in-page anchor
       saveNow();
-      const y = window.scrollY || 0;
-      if (y > 60) {
-        const pct = Math.min(1, Math.max(0, y / getMaxScroll()));
-        sessionStorage.setItem(SWITCH_KEY, JSON.stringify({ target: normPath(targetUrl.pathname), pct, ts: Date.now() }));
+      // Only attach proportional hint when switching Guide <-> Full of the same chapter
+      if (a.matches('.version-switch a, .chapter-meta a')) {
+        const y = window.scrollY || 0;
+        if (y > 60) {
+          const pct = Math.min(1, Math.max(0, y / getMaxScroll()));
+          sessionStorage.setItem(SWITCH_KEY, JSON.stringify({ target: targetPath, pct, ts: Date.now() }));
+        }
       }
     } catch {}
   });
@@ -391,6 +396,7 @@ document.addEventListener('DOMContentLoaded', () => {
   } catch {}
 
   if ((!saved || !(saved.y > 60)) && !switchHint) return;
+  if ('scrollRestoration' in history) { try { history.scrollRestoration = 'manual'; } catch {} }
 
   let userInteracted = false;
   const markInteracted = () => { userInteracted = true; };
