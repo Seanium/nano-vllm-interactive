@@ -270,4 +270,48 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('已复制 LaTeX 源码');
     }
   });
+
+  // 3) Real-time visual highlight for MathJax formulas inside active text selection
+  const selectedMjx = new Set();
+  function clearSelectedMjx() {
+    selectedMjx.forEach((el) => el.classList.remove('mjx-selected'));
+    selectedMjx.clear();
+  }
+  function syncSelectedMjx() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      if (selectedMjx.size) clearSelectedMjx();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const next = new Set();
+    const sMjx = closestMjx(range.startContainer);
+    const eMjx = closestMjx(range.endContainer);
+    if (sMjx) next.add(sMjx);
+    if (eMjx) next.add(eMjx);
+    const ancestor = range.commonAncestorContainer;
+    const scope = ancestor && ancestor.nodeType === 1 ? ancestor : ancestor && ancestor.parentElement;
+    if (scope && scope.querySelectorAll) {
+      const list = scope.querySelectorAll('mjx-container');
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        try {
+          if (range.intersectsNode(el)) next.add(el);
+        } catch {}
+      }
+    }
+    selectedMjx.forEach((el) => {
+      if (!next.has(el)) {
+        el.classList.remove('mjx-selected');
+        selectedMjx.delete(el);
+      }
+    });
+    next.forEach((el) => {
+      if (!selectedMjx.has(el)) {
+        el.classList.add('mjx-selected');
+        selectedMjx.add(el);
+      }
+    });
+  }
+  document.addEventListener('selectionchange', syncSelectedMjx);
 })();
