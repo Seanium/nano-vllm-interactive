@@ -315,3 +315,106 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   document.addEventListener('selectionchange', syncSelectedMjx);
 })();
+
+
+// ===== Local Reading Progress Memory (per-page & version-switch restore) =====
+(function initReadingPositionMemory() {
+  function normPath(p) {
+    return (p || '/').replace(/index\.html$/, '').replace(/\/+$/, '/') || '/';
+  }
+  const pagePath = normPath(location.pathname);
+  const STORE_KEY = 'readpos:' + pagePath;
+  const SWITCH_KEY = 'readpos:switch-hint';
+
+  function getMaxScroll() {
+    const h = document.documentElement;
+    return Math.max(1, h.scrollHeight - h.clientHeight);
+  }
+
+  function saveNow() {
+    try {
+      const y = Math.round(window.scrollY || document.documentElement.scrollTop || 0);
+      if (y <= 15) {
+        localStorage.removeItem(STORE_KEY);
+      } else {
+        const pct = Math.min(1, Math.max(0, y / getMaxScroll()));
+        localStorage.setItem(STORE_KEY, JSON.stringify({ y, pct, ts: Date.now() }));
+      }
+    } catch {}
+  }
+
+  // Record proportional hint when clicking version switcher so first visit to counterpart lands nearby
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('.version-switch a, .chapter-meta a') : null;
+    if (!a || !a.href) return;
+    try {
+      const targetUrl = new URL(a.href, location.href);
+      if (targetUrl.origin !== location.origin) return;
+      saveNow();
+      const y = window.scrollY || 0;
+      if (y > 60) {
+        const pct = Math.min(1, Math.max(0, y / getMaxScroll()));
+        sessionStorage.setItem(SWITCH_KEY, JSON.stringify({ target: normPath(targetUrl.pathname), pct, ts: Date.now() }));
+      }
+    } catch {}
+  });
+
+  let saveTimer = null;
+  window.addEventListener('scroll', () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 180);
+  }, { passive: true });
+  window.addEventListener('pagehide', saveNow);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') saveNow();
+  });
+
+  // Restore saved position (unless navigating to a specific #hash anchor)
+  if (location.hash) return;
+
+  let saved = null;
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) saved = JSON.parse(raw);
+  } catch {}
+
+  let switchHint = null;
+  try {
+    const rawHint = sessionStorage.getItem(SWITCH_KEY);
+    if (rawHint) {
+      const parsed = JSON.parse(rawHint);
+      if (parsed && parsed.target === pagePath && Date.now() - parsed.ts < 15000) {
+        switchHint = parsed;
+      }
+      sessionStorage.removeItem(SWITCH_KEY);
+    }
+  } catch {}
+
+  if ((!saved || !(saved.y > 60)) && !switchHint) return;
+
+  let userInteracted = false;
+  const markInteracted = () => { userInteracted = true; };
+  ['wheel', 'touchstart', 'pointerdown', 'keydown'].forEach((ev) => {
+    window.addEventListener(ev, markInteracted, { passive: true, once: true });
+  });
+
+  function applyRestore() {
+    if (userInteracted) return;
+    const targetY = (saved && saved.y > 60)
+      ? Math.min(saved.y, getMaxScroll())
+      : Math.round((switchHint ? switchHint.pct : 0) * getMaxScroll());
+    if (targetY > 60) {
+      window.scrollTo({ top: targetY, behavior: 'instant' });
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    requestAnimationFrame(applyRestore);
+    setTimeout(applyRestore, 150);
+    if (window.MathJax && window.MathJax.startup && window.MathJax.startup.promise) {
+      window.MathJax.startup.promise.then(() => {
+        setTimeout(applyRestore, 60);
+      }).catch(() => {});
+    }
+  });
+})();
